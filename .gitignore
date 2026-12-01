@@ -1,0 +1,34 @@
+# Environments & Secrets
+.env
+.env.local
+.env.*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.db
+*.sqlite
+*.sqlite3
+
+# ML Artifacts & Data Caches
+backend/ml_artifacts/
+*.h5
+*.keras
+*.pkl
+*.joblib
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+.vercel/
+*.tsbuildinfo
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
