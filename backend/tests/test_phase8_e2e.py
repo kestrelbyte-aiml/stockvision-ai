@@ -22,8 +22,16 @@ from app.schemas.markets import (
 )
 
 
-def test_production_config_guards_and_supabase_url_normalization() -> None:
-    """Verify PostgreSQL/Supabase URL normalization and production secret checks."""
+def test_production_config_guards_and_supabase_url_normalization(monkeypatch) -> None:
+    """Verify PostgreSQL/Supabase URL normalization, CORS parsing, and production secret checks."""
+    monkeypatch.setenv("CORS_ORIGINS", "https://frontend-rho-cyan-79.vercel.app,https://example.com")
+    s_cors = Settings(_env_file=None)
+    assert s_cors.cors_origins == [
+        "https://frontend-rho-cyan-79.vercel.app",
+        "https://example.com",
+    ]
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+
     s1 = Settings(database_url="postgres://user:pass@db.supabase.co:5432/postgres")
     assert s1.database_url.startswith("postgresql+asyncpg://")
     assert s1.database_backend == "postgresql"
