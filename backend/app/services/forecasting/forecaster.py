@@ -142,6 +142,10 @@ async def generate_forecast_comparison(
                 },
             )
         )
+    # Flush parent ForecastRun rows before inserting child ForecastEvaluation rows (PostgreSQL FK order)
+    await db.flush()
+
+    for res in results:
         if res.predictions:
             end_pt = res.predictions[-1]
             target_dt = datetime.fromtimestamp(end_pt.time, tz=timezone.utc)
