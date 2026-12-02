@@ -30,6 +30,14 @@ ALLOWED_PERIODS = {"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ma
 
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 YAHOO_SUMMARY_URL = "https://query1.finance.yahoo.com/v10/finance/quoteSummary/{symbol}"
+COINBASE_BASE_URL = "https://api.exchange.coinbase.com/products/{pair}"
+COINBASE_GRANULARITY = {
+    "1m": 60,
+    "5m": 300,
+    "15m": 900,
+    "1h": 3600,
+    "1d": 86400,
+}
 YAHOO_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
     "Accept": "application/json,text/plain,*/*",
@@ -57,11 +65,12 @@ class YahooFinanceProvider:
     feed_type = "DELAYED_OR_EOD"
     is_delayed = True
 
-    def __init__(self, quote_ttl_seconds: int = 3, history_ttl_seconds: int = 20) -> None:
+    def __init__(self, quote_ttl_seconds: int = 1, history_ttl_seconds: int = 5) -> None:
         self._quote_ttl = quote_ttl_seconds
         self._history_ttl = history_ttl_seconds
         self._fundamentals_ttl = 600
         self._quote_cache: Dict[str, Tuple[float, MarketQuoteResponse]] = {}
+        self._coinbase_stats_cache: Dict[str, Tuple[float, dict[str, Any]]] = {}
         self._history_cache: Dict[str, Tuple[float, pd.DataFrame, str, datetime]] = {}
         self._fundamentals_cache: Dict[
             str, Tuple[float, FundamentalProfile, List[FinancialPeriodRow], Optional[EarningsEventItem]]
@@ -161,6 +170,114 @@ class YahooFinanceProvider:
         df["Volume"] = df["Volume"].fillna(0.0).astype(float)
         return df.reset_index(drop=True)
 
+    async def _get_coinbase_realtime_quote(
+        self, symbol: str, exchange: ExchangeCode
+    ) -> Optional[MarketQuoteResponse]:
+        """Fetch live sub-second trade ticker + 24h stats from Coinbase Exchange for CRYPTO."""
+        meta = lookup_instrument_meta(symbol, exchange)
+        pair = meta.provider_symbol  # e.g. BTC-USD
+        now_mono = time.monotonic()
+        try:
+            async with httpx.AsyncClient(
+                verify=self._ssl_context,
+                headers={"User-Agent": "STOCKVISION-AI/2.0", "Accept": "application/json"},
+                timeout=6.0,
+            ) as client:
+                ticker_task = client.get(COINBASE_BASE_URL.format(pair=pair) + "/ticker")
+                stats_cached = self._coinbase_stats_cache.get(pair)
+                if stats_cached and (now_mono - stats_cached[0]) < 15.0:
+                    t_resp = await ticker_task
+                    stats_data = stats_cached[1]
+                else:
+                    t_resp, s_resp = await asyncio.gather(
+                        ticker_task,
+                        client.get(COINBASE_BASE_URL.format(pair=pair) + "/stats"),
+                    )
+                    stats_data = s_resp.json() if s_resp.status_code == 200 else {}
+                    if stats_data:
+                        self._coinbase_stats_cache[pair] = (now_mono, stats_data)
+
+            if t_resp.status_code != 200:
+                return None
+            t_data = t_resp.json()
+            price_raw = t_data.get("price")
+            if price_raw is None:
+                return None
+
+            last_price = float(price_raw)
+            prev_open = float(stats_data.get("open") or last_price)
+            day_high = float(stats_data["high"]) if stats_data.get("high") else None
+            day_low = float(stats_data["low"]) if stats_data.get("low") else None
+            raw_vol = stats_data.get("volume") or t_data.get("volume")
+            vol = int(float(raw_vol)) if raw_vol else None
+
+            time_str = t_data.get("time")
+            if time_str:
+                as_of = datetime.fromisoformat(str(time_str).replace("Z", "+00:00"))
+            else:
+                as_of = datetime.now(timezone.utc)
+
+            chg = round(last_price - prev_open, 4)
+            chg_pct = round((chg / prev_open) * 100.0, 2) if prev_open else 0.0
+            return MarketQuoteResponse(
+                symbol=meta.symbol,
+                exchange=meta.exchange,
+                provider_symbol=meta.provider_symbol,
+                name=meta.name,
+                currency=meta.currency,
+                sector=meta.sector,
+                market_region=meta.market_region,
+                last_price=round(last_price, 4),
+                previous_close=round(prev_open, 4),
+                change=chg,
+                change_percent=chg_pct,
+                day_high=round(day_high, 4) if day_high is not None else None,
+                day_low=round(day_low, 4) if day_low is not None else None,
+                day_open=round(prev_open, 4),
+                fifty_two_week_high=None,
+                fifty_two_week_low=None,
+                volume=vol,
+                as_of_utc=as_of,
+                market_status="OPEN",
+                source="CoinbaseExchange",
+                feed_type="REALTIME_LIVE",
+                is_delayed=False,
+            )
+        except Exception:
+            return None
+
+    async def _get_coinbase_candles(
+        self, symbol: str, exchange: ExchangeCode, interval: str
+    ) -> Optional[pd.DataFrame]:
+        gran = COINBASE_GRANULARITY.get(interval)
+        if not gran:
+            return None
+        meta = lookup_instrument_meta(symbol, exchange)
+        try:
+            async with httpx.AsyncClient(
+                verify=self._ssl_context,
+                headers={"User-Agent": "STOCKVISION-AI/2.0", "Accept": "application/json"},
+                timeout=8.0,
+            ) as client:
+                resp = await client.get(
+                    COINBASE_BASE_URL.format(pair=meta.provider_symbol) + "/candles",
+                    params={"granularity": gran},
+                )
+            if resp.status_code != 200:
+                return None
+            rows = resp.json()
+            if not isinstance(rows, list) or not rows:
+                return None
+            # Coinbase schema: [time, low, high, open, close, volume]
+            df = pd.DataFrame(rows, columns=["time", "Low", "High", "Open", "Close", "Volume"])
+            df = df.sort_values("time").reset_index(drop=True)
+            df["time"] = df["time"].astype(int)
+            for col in ("Open", "High", "Low", "Close", "Volume"):
+                df[col] = df[col].astype(float)
+            return df
+        except Exception:
+            return None
+
     async def get_quote(
         self, symbol: str, exchange: ExchangeCode
     ) -> MarketQuoteResponse:
@@ -170,6 +287,12 @@ class YahooFinanceProvider:
         cached = self._quote_cache.get(cache_key)
         if cached and (now_mono - cached[0]) < self._quote_ttl:
             return cached[1]
+
+        if exchange == ExchangeCode.CRYPTO:
+            cb_quote = await self._get_coinbase_realtime_quote(meta.symbol, exchange)
+            if cb_quote is not None:
+                self._quote_cache[cache_key] = (now_mono, cb_quote)
+                return cb_quote
 
         try:
             result = await self._fetch_chart_payload(
@@ -506,22 +629,49 @@ class YahooFinanceProvider:
         cached = self._history_cache.get(cache_key)
 
         if cached and (now_mono - cached[0]) < self._history_ttl:
-            df, resolved_name, as_of = cached[1], cached[2], cached[3]
+            df, resolved_name, as_of, used_source, used_feed, used_delayed = (
+                cached[1],
+                cached[2],
+                cached[3],
+                self.source_name,
+                self.feed_type,
+                self.is_delayed,
+            )
+            if exchange == ExchangeCode.CRYPTO and interval in COINBASE_GRANULARITY:
+                used_source = "CoinbaseExchange"
+                used_feed = "REALTIME_LIVE"
+                used_delayed = False
         else:
-            result = await self._fetch_chart_payload(
-                meta.provider_symbol, interval=interval, period=period
-            )
-            df = self._chart_result_to_dataframe(result)
+            df = pd.DataFrame()
+            used_source = self.source_name
+            used_feed = self.feed_type
+            used_delayed = self.is_delayed
+            resolved_name = meta.name
+
+            if exchange == ExchangeCode.CRYPTO and interval in COINBASE_GRANULARITY and period in ("1d", "5d", "1mo"):
+                cb_df = await self._get_coinbase_candles(meta.symbol, exchange, interval)
+                if cb_df is not None and not cb_df.empty:
+                    df = cb_df
+                    used_source = "CoinbaseExchange"
+                    used_feed = "REALTIME_LIVE"
+                    used_delayed = False
+
             if df.empty:
-                raise MarketDataUnavailableError(
-                    f"No verified historical candles returned by {self.source_name} for {meta.provider_symbol}."
+                result = await self._fetch_chart_payload(
+                    meta.provider_symbol, interval=interval, period=period
                 )
-            chart_meta: dict[str, Any] = result.get("meta") or {}
-            resolved_name = (
-                chart_meta.get("longName")
-                or chart_meta.get("shortName")
-                or meta.name
-            )
+                df = self._chart_result_to_dataframe(result)
+                if df.empty:
+                    raise MarketDataUnavailableError(
+                        f"No verified historical candles returned by {self.source_name} for {meta.provider_symbol}."
+                    )
+                chart_meta: dict[str, Any] = result.get("meta") or {}
+                resolved_name = (
+                    chart_meta.get("longName")
+                    or chart_meta.get("shortName")
+                    or meta.name
+                )
+
             as_of = datetime.fromtimestamp(int(df.iloc[-1]["time"]), tz=timezone.utc)
             self._history_cache[cache_key] = (now_mono, df, resolved_name, as_of)
 
@@ -548,9 +698,9 @@ class YahooFinanceProvider:
             interval=interval,
             period=period,
             market_status=get_market_status(exchange, symbol=meta.symbol),
-            source=self.source_name,
-            feed_type=self.feed_type,
-            is_delayed=self.is_delayed,
+            source=used_source,
+            feed_type=used_feed,
+            is_delayed=used_delayed,
             as_of_utc=as_of,
             candles=candles,
             indicators=indicator_bundle,

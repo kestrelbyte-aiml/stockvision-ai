@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AUTH_TOKEN_STORAGE_KEY } from "../services/api";
+import { AUTH_TOKEN_STORAGE_KEY, fetchMarketQuote } from "../services/api";
 import type { ExchangeCode, MarketQuote } from "../types/markets";
 
 export type StreamStatus = "CONNECTING" | "CONNECTED" | "RECONNECTING" | "UNAVAILABLE";
@@ -17,9 +17,13 @@ export function useQuoteStream(symbol: string, exchange: ExchangeCode) {
   const [liveQuote, setLiveQuote] = useState<MarketQuote | null>(null);
   const [streamStatus, setStreamStatus] = useState<StreamStatus>("CONNECTING");
   const [feedNotice, setFeedNotice] = useState<string | null>(null);
+  const [lastTickAt, setLastTickAt] = useState<number | null>(null);
+  const [tickCount, setTickCount] = useState<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
+  const lastWsFrameRef = useRef<number>(0);
 
   useEffect(() => {
+    setTickCount(0);
     const token = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
     if (!token || !symbol) {
       return;
@@ -27,6 +31,8 @@ export function useQuoteStream(symbol: string, exchange: ExchangeCode) {
 
     let cancelled = false;
     let reconnectTimer: number | undefined;
+    let heartbeatTimer: number | undefined;
+    let restFallbackTimer: number | undefined;
 
     const connect = () => {
       if (cancelled) return;
@@ -38,7 +44,15 @@ export function useQuoteStream(symbol: string, exchange: ExchangeCode) {
         if (cancelled) return;
         setStreamStatus("CONNECTED");
         setFeedNotice(null);
+        lastWsFrameRef.current = Date.now();
         ws.send(JSON.stringify({ action: "subscribe", symbol, exchange }));
+
+        if (heartbeatTimer !== undefined) window.clearInterval(heartbeatTimer);
+        heartbeatTimer = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ action: "ping" }));
+          }
+        }, 18000);
       };
 
       ws.onmessage = (event) => {
@@ -46,7 +60,10 @@ export function useQuoteStream(symbol: string, exchange: ExchangeCode) {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === "quote" && msg.data) {
+            lastWsFrameRef.current = Date.now();
             setLiveQuote(msg.data as MarketQuote);
+            setLastTickAt(Date.now());
+            setTickCount((c) => c + 1);
             setFeedNotice(null);
           } else if (msg.type === "feed_unavailable") {
             setFeedNotice(msg.detail || "Market quote feed unavailable.");
@@ -59,7 +76,7 @@ export function useQuoteStream(symbol: string, exchange: ExchangeCode) {
       ws.onclose = () => {
         if (cancelled) return;
         setStreamStatus("RECONNECTING");
-        reconnectTimer = window.setTimeout(connect, 5000);
+        reconnectTimer = window.setTimeout(connect, 3000);
       };
 
       ws.onerror = () => {
@@ -69,16 +86,33 @@ export function useQuoteStream(symbol: string, exchange: ExchangeCode) {
 
     connect();
 
+    // Clean REST live fallback if WS is stalled > 4s (e.g., proxy or cold wake)
+    restFallbackTimer = window.setInterval(() => {
+      if (cancelled) return;
+      if (Date.now() - lastWsFrameRef.current > 4000) {
+        fetchMarketQuote(symbol, exchange)
+          .then((q) => {
+            if (cancelled) return;
+            setLiveQuote(q);
+            setLastTickAt(Date.now());
+            setTickCount((c) => c + 1);
+          })
+          .catch(() => {
+            // Keep existing quote without masking error
+          });
+      }
+    }, 2000);
+
     return () => {
       cancelled = true;
-      if (reconnectTimer !== undefined) {
-        window.clearTimeout(reconnectTimer);
-      }
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
+      if (heartbeatTimer !== undefined) window.clearInterval(heartbeatTimer);
+      if (restFallbackTimer !== undefined) window.clearInterval(restFallbackTimer);
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.close();
       }
     };
   }, [symbol, exchange]);
 
-  return { liveQuote, streamStatus, feedNotice };
+  return { liveQuote, streamStatus, feedNotice, lastTickAt, tickCount };
 }

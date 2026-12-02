@@ -61,13 +61,16 @@ async def quote_stream(
     async def publisher_loop() -> None:
         while not stop_event.is_set():
             target = subscription["target"]
+            sleep_sec = 2.0
             if target is not None:
+                if target[1] in (ExchangeCode.CRYPTO, ExchangeCode.FOREX):
+                    sleep_sec = 1.0
                 try:
                     await push_quote_once(target[0], target[1])
                 except Exception:
                     break
             try:
-                await asyncio.wait_for(stop_event.wait(), timeout=3.0)
+                await asyncio.wait_for(stop_event.wait(), timeout=sleep_sec)
             except asyncio.TimeoutError:
                 continue
 
@@ -93,6 +96,8 @@ async def quote_stream(
                 await push_quote_once(raw_symbol, exchange)
             elif action == "unsubscribe":
                 subscription["target"] = None
+            elif action == "ping":
+                await websocket.send_json({"type": "pong"})
     except WebSocketDisconnect:
         pass
     finally:

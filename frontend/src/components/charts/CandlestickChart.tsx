@@ -56,12 +56,23 @@ interface CandlestickChartProps {
   indicators: IndicatorBundle;
   activeIndicators: ActiveIndicators;
   chartType?: ChartSeriesStyle;
+  interval?: string;
   liveQuote?: MarketQuote | null;
   comparisonSeries?: ComparisonOverlay[];
   trendlinePoints?: [TrendlineAnchor, TrendlineAnchor] | null;
   drawingMode?: boolean;
   onSelectTrendPoint?: (pt: TrendlineAnchor) => void;
 }
+
+const INTERVAL_TO_SECONDS: Record<string, number> = {
+  "1m": 60,
+  "5m": 300,
+  "15m": 900,
+  "1h": 3600,
+  "1d": 86400,
+  "1wk": 604800,
+  "1mo": 2592000,
+};
 
 function toLinePoints(
   points: { time: number; value: number | null }[]
@@ -104,6 +115,7 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
       indicators,
       activeIndicators,
       chartType = "CANDLESTICK",
+      interval = "1d",
       liveQuote,
       comparisonSeries = [],
       trendlinePoints = null,
@@ -119,8 +131,15 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
     const rsiContainerRef = useRef<HTMLDivElement | null>(null);
     const macdContainerRef = useRef<HTMLDivElement | null>(null);
     const chartInstanceRef = useRef<IChartApi | null>(null);
-    const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+    const primarySeriesRef = useRef<
+      | ISeriesApi<"Candlestick">
+      | ISeriesApi<"Bar">
+      | ISeriesApi<"Line">
+      | ISeriesApi<"Area">
+      | null
+    >(null);
     const lastCandleRef = useRef<CandleBar | null>(null);
+    const lastHaRef = useRef<{ open: number; close: number } | null>(null);
 
     useImperativeHandle(ref, () => ({
       exportPng: (filename = "stockvision_chart.png") => {
@@ -173,7 +192,12 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
         | ISeriesApi<"Area">;
 
       if (chartType === "LINE") {
-        const line = chart.addLineSeries({ color: "#3B82F6", lineWidth: 2 });
+        const line = chart.addLineSeries({
+          color: "#3B82F6",
+          lineWidth: 2,
+          priceLineVisible: true,
+          lastValueVisible: true,
+        });
         line.setData(
           displayCandles.map((c) => ({
             time: c.time as UTCTimestamp,
@@ -181,13 +205,14 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
           }))
         );
         primarySeries = line;
-        candleSeriesRef.current = null;
       } else if (chartType === "AREA") {
         const area = chart.addAreaSeries({
           lineColor: "#06B6D4",
           topColor: "rgba(6, 182, 212, 0.35)",
           bottomColor: "rgba(6, 182, 212, 0.02)",
           lineWidth: 2,
+          priceLineVisible: true,
+          lastValueVisible: true,
         });
         area.setData(
           displayCandles.map((c) => ({
@@ -196,11 +221,12 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
           }))
         );
         primarySeries = area;
-        candleSeriesRef.current = null;
       } else if (chartType === "OHLC") {
         const ohlc = chart.addBarSeries({
           upColor: "#10B981",
           downColor: "#F43F5E",
+          priceLineVisible: true,
+          lastValueVisible: true,
         });
         ohlc.setData(
           displayCandles.map((c) => ({
@@ -212,7 +238,6 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
           }))
         );
         primarySeries = ohlc;
-        candleSeriesRef.current = null;
       } else {
         const cs = chart.addCandlestickSeries({
           upColor: "#10B981",
@@ -220,6 +245,8 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
           borderVisible: false,
           wickUpColor: "#10B981",
           wickDownColor: "#F43F5E",
+          priceLineVisible: true,
+          lastValueVisible: true,
         });
         cs.setData(
           displayCandles.map((c) => ({
@@ -231,10 +258,14 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
           }))
         );
         primarySeries = cs;
-        candleSeriesRef.current = chartType === "CANDLESTICK" ? cs : null;
       }
 
+      primarySeriesRef.current = primarySeries;
       lastCandleRef.current = candles[candles.length - 1] ?? null;
+      const lastDisp = displayCandles[displayCandles.length - 1];
+      lastHaRef.current = lastDisp
+        ? { open: lastDisp.open, close: lastDisp.close }
+        : null;
 
       // Volume Histogram
       const volumeSeries = chart.addHistogramSeries({
@@ -495,7 +526,7 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
 
       return () => {
         observer.disconnect();
-        candleSeriesRef.current = null;
+        primarySeriesRef.current = null;
         chartInstanceRef.current = null;
         chart.remove();
       };
@@ -511,29 +542,78 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
       onSelectTrendPoint,
     ]);
 
-    // Real-time WebSocket tick update on active Candlestick series
+    // Real-time TradingView-style tick update & new candle rollover across all chart styles
     useEffect(() => {
-      const series = candleSeriesRef.current;
+      const series = primarySeriesRef.current;
       const lastBar = lastCandleRef.current;
       if (!series || !lastBar || !liveQuote) return;
       const price = liveQuote.last_price;
       if (!Number.isFinite(price) || price <= 0) return;
 
-      const updatedBar: CandleBar = {
-        ...lastBar,
-        high: Math.max(lastBar.high, price),
-        low: Math.min(lastBar.low, price),
-        close: price,
-      };
+      const sec = INTERVAL_TO_SECONDS[interval] ?? 86400;
+      const parsedTs = Math.floor(new Date(liveQuote.as_of_utc).getTime() / 1000);
+      const quoteBucket = Number.isFinite(parsedTs)
+        ? Math.floor(parsedTs / sec) * sec
+        : lastBar.time;
+
+      const isNewCandle = sec < 86400 && quoteBucket > lastBar.time;
+      const updatedBar: CandleBar = isNewCandle
+        ? {
+            time: quoteBucket,
+            open: lastBar.close,
+            high: Math.max(lastBar.close, price),
+            low: Math.min(lastBar.close, price),
+            close: price,
+            volume: 0,
+          }
+        : {
+            ...lastBar,
+            high: Math.max(lastBar.high, price),
+            low: Math.min(lastBar.low, price),
+            close: price,
+          };
+
       lastCandleRef.current = updatedBar;
-      series.update({
-        time: updatedBar.time as UTCTimestamp,
-        open: updatedBar.open,
-        high: updatedBar.high,
-        low: updatedBar.low,
-        close: updatedBar.close,
-      });
-    }, [liveQuote]);
+
+      if (chartType === "LINE" || chartType === "AREA") {
+        (series as ISeriesApi<"Line">).update({
+          time: updatedBar.time as UTCTimestamp,
+          value: updatedBar.close,
+        });
+      } else if (chartType === "HEIKIN_ASHI") {
+        const prev = lastHaRef.current ?? {
+          open: updatedBar.open,
+          close: updatedBar.close,
+        };
+        const haClose =
+          (updatedBar.open +
+            updatedBar.high +
+            updatedBar.low +
+            updatedBar.close) /
+          4;
+        const haOpen = isNewCandle
+          ? (prev.open + prev.close) / 2
+          : prev.open;
+        if (isNewCandle) {
+          lastHaRef.current = { open: haOpen, close: haClose };
+        }
+        (series as ISeriesApi<"Candlestick">).update({
+          time: updatedBar.time as UTCTimestamp,
+          open: haOpen,
+          high: Math.max(updatedBar.high, haOpen, haClose),
+          low: Math.min(updatedBar.low, haOpen, haClose),
+          close: haClose,
+        });
+      } else {
+        (series as ISeriesApi<"Candlestick">).update({
+          time: updatedBar.time as UTCTimestamp,
+          open: updatedBar.open,
+          high: updatedBar.high,
+          low: updatedBar.low,
+          close: updatedBar.close,
+        });
+      }
+    }, [liveQuote, interval, chartType]);
 
     useEffect(() => {
       const container = rsiContainerRef.current;

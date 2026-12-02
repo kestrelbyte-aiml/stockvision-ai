@@ -46,14 +46,16 @@ import type { SavedChartLayoutItem } from "../types/quant";
 import { formatMoney } from "../utils/format";
 
 const QUICK_TICKERS: { symbol: string; exchange: ExchangeCode; label: string }[] = [
+  { symbol: "BTCUSD", exchange: "CRYPTO", label: "BTC/USD (Live 24/7)" },
+  { symbol: "ETHUSD", exchange: "CRYPTO", label: "ETH/USD (Live 24/7)" },
+  { symbol: "EURUSD", exchange: "FOREX", label: "EUR/USD (Live FX)" },
+  { symbol: "USDINR", exchange: "FOREX", label: "USD/INR (FX)" },
   { symbol: "NIFTY50", exchange: "INDEX", label: "NIFTY 50" },
   { symbol: "SENSEX", exchange: "INDEX", label: "SENSEX" },
   { symbol: "RELIANCE", exchange: "NSE", label: "RELIANCE (NSE)" },
   { symbol: "TCS", exchange: "NSE", label: "TCS (NSE)" },
   { symbol: "AAPL", exchange: "NASDAQ", label: "AAPL (US)" },
   { symbol: "NVDA", exchange: "NASDAQ", label: "NVDA (US)" },
-  { symbol: "BTCUSD", exchange: "CRYPTO", label: "BTC/USD" },
-  { symbol: "USDINR", exchange: "FOREX", label: "USD/INR (FX)" },
 ];
 
 const INTERVAL_OPTIONS = [
@@ -74,16 +76,18 @@ export function MarketsPage() {
   const { notify } = useToast();
   const chartStudioRef = useRef<ChartStudioHandle | null>(null);
 
-  const initialSymbol = searchParams.get("symbol")?.toUpperCase() || "RELIANCE";
+  const hasQueryParam = Boolean(searchParams.get("symbol"));
+  const initialSymbol = searchParams.get("symbol")?.toUpperCase() || "BTCUSD";
   const initialExchange = (searchParams.get("exchange")?.toUpperCase() ||
-    "NSE") as ExchangeCode;
+    "CRYPTO") as ExchangeCode;
 
   const [selectedSymbol, setSelectedSymbol] = useState<string>(initialSymbol);
   const [selectedExchange, setSelectedExchange] =
     useState<ExchangeCode>(initialExchange);
   const [watchFeedback, setWatchFeedback] = useState<string | null>(null);
-  const [interval, setInterval] = useState<string>("1d");
-  const [period, setPeriod] = useState<string>("6mo");
+  const [interval, setInterval] = useState<string>(hasQueryParam ? "1d" : "1m");
+  const [period, setPeriod] = useState<string>(hasQueryParam ? "6mo" : "1d");
+  const [countdownLabel, setCountdownLabel] = useState<string>("");
   const [chartType, setChartType] = useState<ChartSeriesStyle>("CANDLESTICK");
 
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -117,10 +121,36 @@ export function MarketsPage() {
     maCrossovers: false,
   });
 
-  const { liveQuote, streamStatus, feedNotice } = useQuoteStream(
+  const { liveQuote, streamStatus, feedNotice, lastTickAt, tickCount } = useQuoteStream(
     selectedSymbol,
     selectedExchange
   );
+
+  useEffect(() => {
+    const secMap: Record<string, number> = {
+      "1m": 60,
+      "5m": 300,
+      "15m": 900,
+      "1h": 3600,
+    };
+    const barSec = secMap[interval];
+    if (!barSec) {
+      setCountdownLabel("");
+      return;
+    }
+    const updateTimer = () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const rem = barSec - (nowSec % barSec);
+      const mins = Math.floor(rem / 60);
+      const secs = rem % 60;
+      setCountdownLabel(
+        `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
+      );
+    };
+    updateTimer();
+    const t = window.setInterval(updateTimer, 1000);
+    return () => window.clearInterval(t);
+  }, [interval]);
 
   const displayQuote = useMemo(() => {
     if (
@@ -192,6 +222,10 @@ export function MarketsPage() {
   const handleSelectInstrument = (symbol: string, exchange: ExchangeCode) => {
     setSelectedSymbol(symbol);
     setSelectedExchange(exchange);
+    if (exchange === "CRYPTO" || exchange === "FOREX") {
+      setInterval("1m");
+      setPeriod("1d");
+    }
     setTrendline(null);
     setShowDropdown(false);
   };
@@ -694,6 +728,53 @@ export function MarketsPage() {
         </div>
       </div>
 
+      {/* TradingView-style Live Feed Status & Next-Candle Countdown */}
+      {displayQuote && (
+        <div className="rounded-xl bg-panel border border-borderSubtle px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 font-mono">
+              <span
+                className={`h-2.5 w-2.5 rounded-full ${
+                  displayQuote.market_status === "OPEN"
+                    ? "bg-accentEmerald animate-pulse"
+                    : "bg-slate-500"
+                }`}
+              />
+              <span className="font-semibold text-white">
+                {displayQuote.market_status === "OPEN"
+                  ? "LIVE CANDLE STREAMING"
+                  : `EXCHANGE ${displayQuote.market_status}`}
+              </span>
+            </span>
+            <span className="font-mono text-slate-400">
+              {displayQuote.source} ({displayQuote.feed_type})
+            </span>
+            {tickCount > 0 && lastTickAt && (
+              <span className="font-mono text-[11px] text-accentCyan">
+                Tick #{tickCount} @ {new Date(lastTickAt).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {countdownLabel && displayQuote.market_status === "OPEN" && (
+              <span className="rounded bg-canvas border border-borderSubtle px-2.5 py-1 font-mono text-[11px] text-accentEmerald">
+                Next {interval} Candle: {countdownLabel}
+              </span>
+            )}
+            {displayQuote.market_status !== "OPEN" && (
+              <button
+                type="button"
+                onClick={() => handleSelectInstrument("BTCUSD", "CRYPTO")}
+                className="rounded-lg bg-accentEmerald/15 hover:bg-accentEmerald/25 border border-accentEmerald/40 px-2.5 py-1 text-[11px] font-medium text-accentEmerald"
+              >
+                Market closed — Switch to BTC/USD (24/7 Live Ticks)
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Chart Studio View */}
       {loading && !history ? (
         <div className="rounded-xl bg-panel border border-borderSubtle h-[430px] flex items-center justify-center text-xs text-slate-400">
@@ -706,6 +787,7 @@ export function MarketsPage() {
           indicators={history.indicators}
           activeIndicators={activeIndicators}
           chartType={chartType}
+          interval={interval}
           liveQuote={displayQuote}
           trendlinePoints={trendline}
           drawingMode={drawingMode}
