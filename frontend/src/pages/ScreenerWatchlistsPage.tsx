@@ -361,6 +361,7 @@ export function ScreenerWatchlistsPage() {
               <option value="ALL">All Regions</option>
               <option value="INDIA">India (NSE / BSE)</option>
               <option value="INTERNATIONAL">International (US)</option>
+              <option value="FOREX">Forex (Global &amp; INR)</option>
             </select>
           </div>
 
@@ -380,6 +381,7 @@ export function ScreenerWatchlistsPage() {
               <option value="BSE">BSE</option>
               <option value="NASDAQ">NASDAQ</option>
               <option value="NYSE">NYSE</option>
+              <option value="FOREX">FOREX</option>
             </select>
           </div>
 

@@ -46,7 +46,7 @@ async def system_info(settings: Settings = Depends(get_settings)) -> SystemInfoR
         data_integrity_policy=(
             "Strict provenance enforced: no simulated prices presented as real market data."
         ),
-        supported_markets=["NSE", "BSE", "NASDAQ", "NYSE"],
+        supported_markets=["NSE", "BSE", "NASDAQ", "NYSE", "FOREX"],
         planned_models=["LSTM", "RANDOM_FOREST", "XGBOOST"],
         phases=[
             PhaseStatus(phase=1, name="Project Scaffolding & Core Infrastructure", status="completed"),

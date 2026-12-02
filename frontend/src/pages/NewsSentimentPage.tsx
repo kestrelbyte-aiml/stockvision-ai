@@ -25,6 +25,8 @@ const QUICK_TOPICS: {
   { label: "HDFCBANK (NSE)", symbol: "HDFCBANK", exchange: "NSE" },
   { label: "AAPL (NASDAQ)", symbol: "AAPL", exchange: "NASDAQ" },
   { label: "NVDA (NASDAQ)", symbol: "NVDA", exchange: "NASDAQ" },
+  { label: "USD/INR (Forex)", symbol: "USDINR", exchange: "FOREX" },
+  { label: "EUR/USD (Forex)", symbol: "EURUSD", exchange: "FOREX" },
 ];
 
 function badgeStyle(label: SentimentLabel): string {

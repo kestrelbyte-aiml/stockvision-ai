@@ -32,6 +32,8 @@ def test_catalog_mapping_and_market_hours() -> None:
     assert to_provider_symbol("reliance", ExchangeCode.NSE) == "RELIANCE.NS"
     assert to_provider_symbol("tcs.ns", ExchangeCode.BSE) == "TCS.BO"
     assert to_provider_symbol("aapl", ExchangeCode.NASDAQ) == "AAPL"
+    assert to_provider_symbol("eur/usd", ExchangeCode.FOREX) == "EURUSD=X"
+    assert to_provider_symbol("usdinr=x", ExchangeCode.FOREX) == "USDINR=X"
 
     india_hits = search_instruments("RELIANCE", ExchangeCode.NSE)
     assert any(item.provider_symbol == "RELIANCE.NS" for item in india_hits)
@@ -39,9 +41,14 @@ def test_catalog_mapping_and_market_hours() -> None:
     us_hits = search_instruments("NVIDIA")
     assert any(item.symbol == "NVDA" and item.exchange == ExchangeCode.NASDAQ for item in us_hits)
 
+    fx_hits = search_instruments("USD", ExchangeCode.FOREX)
+    assert any(item.symbol == "USDINR" and item.provider_symbol == "USDINR=X" for item in fx_hits)
+    assert any(item.symbol == "EURUSD" and item.currency == "USD" for item in fx_hits)
+
     # Monday 10:00 IST == 04:30 UTC -> NSE OPEN
     nse_open_utc = datetime(2026, 11, 30, 4, 30, tzinfo=timezone.utc)
     assert get_market_status(ExchangeCode.NSE, nse_open_utc) == "OPEN"
+    assert get_market_status(ExchangeCode.FOREX, nse_open_utc) == "OPEN"
 
     # Monday 10:00 EST == 15:00 UTC -> NASDAQ OPEN
     us_open_utc = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc)

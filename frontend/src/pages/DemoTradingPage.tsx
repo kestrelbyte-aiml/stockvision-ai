@@ -41,9 +41,10 @@ const QUICK_TRADE_SYMBOLS: { symbol: string; exchange: ExchangeCode }[] = [
   { symbol: "RELIANCE", exchange: "NSE" },
   { symbol: "TCS", exchange: "NSE" },
   { symbol: "HDFCBANK", exchange: "NSE" },
-  { symbol: "INFY", exchange: "NSE" },
   { symbol: "AAPL", exchange: "NASDAQ" },
   { symbol: "NVDA", exchange: "NASDAQ" },
+  { symbol: "USDINR", exchange: "FOREX" },
+  { symbol: "EURUSD", exchange: "FOREX" },
 ];
 
 export function DemoTradingPage() {
@@ -443,6 +444,7 @@ export function DemoTradingPage() {
                   <option value="BSE">BSE</option>
                   <option value="NASDAQ">NASDAQ</option>
                   <option value="NYSE">NYSE</option>
+                  <option value="FOREX">FOREX</option>
                 </select>
               </div>
             </div>

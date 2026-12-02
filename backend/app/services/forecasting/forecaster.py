@@ -20,6 +20,7 @@ from app.services.forecasting.models import (
     train_and_forecast_random_forest,
     train_and_forecast_xgboost,
 )
+from app.services.market_data.catalog import clean_canonical_symbol
 from app.services.market_data.provider import (
     MarketDataUnavailableError,
     market_data_provider,
@@ -35,9 +36,7 @@ async def generate_forecast_comparison(
     db: AsyncSession, payload: ForecastRequest
 ) -> ForecastComparisonResponse:
     """Fetch verified 2Y daily candles, train selected ML models, and persist runs."""
-    clean_symbol = (
-        payload.symbol.strip().upper().removesuffix(".NS").removesuffix(".BO")
-    )
+    clean_symbol = clean_canonical_symbol(payload.symbol, payload.exchange)
 
     try:
         hist = await market_data_provider.get_historical_candles(

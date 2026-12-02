@@ -153,12 +153,15 @@ async def fetch_market_news_sentiment(
             except Exception:
                 pass
 
-        # 2. Google News Finance RSS for broad coverage (especially Indian NSE/BSE equities)
-        gn_query = effective_query or (
-            f"{clean_symbol} {exchange.value} stock"
-            if clean_symbol and exchange
-            else (clean_symbol or "Indian stock market OR Nifty 50 OR Wall Street stocks")
-        )
+        # 2. Google News Finance RSS for broad coverage (especially Indian NSE/BSE & Forex)
+        if clean_symbol and exchange == ExchangeCode.FOREX and len(clean_symbol) == 6:
+            gn_query = effective_query or f"{clean_symbol[:3]}/{clean_symbol[3:]} forex exchange rate"
+        else:
+            gn_query = effective_query or (
+                f"{clean_symbol} {exchange.value} stock"
+                if clean_symbol and exchange
+                else (clean_symbol or "Indian stock market OR Nifty 50 OR Wall Street stocks")
+            )
         is_india = exchange in (ExchangeCode.NSE, ExchangeCode.BSE) or (
             not exchange and not effective_query
         )

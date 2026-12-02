@@ -24,10 +24,11 @@ const PRESET_TICKERS: { symbol: string; exchange: ExchangeCode }[] = [
   { symbol: "RELIANCE", exchange: "NSE" },
   { symbol: "TCS", exchange: "NSE" },
   { symbol: "HDFCBANK", exchange: "NSE" },
-  { symbol: "INFY", exchange: "NSE" },
   { symbol: "AAPL", exchange: "NASDAQ" },
   { symbol: "NVDA", exchange: "NASDAQ" },
-  { symbol: "MSFT", exchange: "NASDAQ" },
+  { symbol: "USDINR", exchange: "FOREX" },
+  { symbol: "EURUSD", exchange: "FOREX" },
+  { symbol: "GBPUSD", exchange: "FOREX" },
 ];
 
 export function ForecastLabPage() {
@@ -172,6 +173,7 @@ export function ForecastLabPage() {
               <option value="BSE">BSE (India)</option>
               <option value="NASDAQ">NASDAQ (US)</option>
               <option value="NYSE">NYSE (US)</option>
+              <option value="FOREX">FOREX (Currencies)</option>
             </select>
           </div>
 

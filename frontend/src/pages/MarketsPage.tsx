@@ -37,10 +37,11 @@ const QUICK_TICKERS: { symbol: string; exchange: ExchangeCode; label: string }[]
   { symbol: "RELIANCE", exchange: "NSE", label: "RELIANCE (NSE)" },
   { symbol: "TCS", exchange: "NSE", label: "TCS (NSE)" },
   { symbol: "HDFCBANK", exchange: "NSE", label: "HDFCBANK (NSE)" },
-  { symbol: "INFY", exchange: "NSE", label: "INFY (NSE)" },
   { symbol: "AAPL", exchange: "NASDAQ", label: "AAPL (US)" },
   { symbol: "NVDA", exchange: "NASDAQ", label: "NVDA (US)" },
-  { symbol: "MSFT", exchange: "NASDAQ", label: "MSFT (US)" },
+  { symbol: "USDINR", exchange: "FOREX", label: "USD/INR (FX)" },
+  { symbol: "EURUSD", exchange: "FOREX", label: "EUR/USD (FX)" },
+  { symbol: "GBPUSD", exchange: "FOREX", label: "GBP/USD (FX)" },
 ];
 
 const INTERVAL_OPTIONS = [
@@ -141,7 +142,7 @@ export function MarketsPage() {
       | ExchangeCode
       | undefined;
     if (paramSym) setSelectedSymbol(paramSym);
-    if (paramEx && ["NSE", "BSE", "NASDAQ", "NYSE"].includes(paramEx)) {
+    if (paramEx && ["NSE", "BSE", "NASDAQ", "NYSE", "FOREX"].includes(paramEx)) {
       setSelectedExchange(paramEx);
     }
   }, [searchParams]);
@@ -201,7 +202,7 @@ export function MarketsPage() {
                 setSearchQuery(e.target.value);
                 setShowDropdown(true);
               }}
-              placeholder="Search Indian (RELIANCE, TCS, INFY) or US stocks (AAPL, NVDA, MSFT)..."
+              placeholder="Search India (RELIANCE, TCS), US (AAPL, NVDA), or Forex (USDINR, EURUSD, GBPUSD)..."
               className="w-full rounded-lg bg-canvas border border-borderSubtle pl-9 pr-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-accentBlue"
             />
             {showDropdown && searchResults.length > 0 && (
@@ -240,11 +241,12 @@ export function MarketsPage() {
             }
             className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-accentBlue"
           >
-            <option value="ALL">All Markets (India + Global)</option>
+            <option value="ALL">All Markets (India + Global + Forex)</option>
             <option value="NSE">NSE (India)</option>
             <option value="BSE">BSE (India)</option>
             <option value="NASDAQ">NASDAQ (US)</option>
             <option value="NYSE">NYSE (US)</option>
+            <option value="FOREX">FOREX (Currencies)</option>
           </select>
 
           <button

@@ -1,4 +1,4 @@
-"""Indian and International equity catalog, ticker mapping, and market hours."""
+"""Indian, International equity, and Forex currency catalog, mapping, and hours."""
 
 from datetime import datetime, time, timezone
 from typing import List, Optional
@@ -47,27 +47,59 @@ CURATED_INSTRUMENTS: List[dict] = [
     {"symbol": "WMT", "exchange": ExchangeCode.NYSE, "name": "Walmart Inc.", "sector": "Retail", "currency": "USD"},
     {"symbol": "KO", "exchange": ExchangeCode.NYSE, "name": "The Coca-Cola Company", "sector": "Consumer Staples", "currency": "USD"},
     {"symbol": "DIS", "exchange": ExchangeCode.NYSE, "name": "The Walt Disney Company", "sector": "Entertainment", "currency": "USD"},
+    # Global & INR Forex Pairs — FOREX
+    {"symbol": "USDINR", "exchange": ExchangeCode.FOREX, "name": "USD / INR (US Dollar to Indian Rupee)", "sector": "Forex INR", "currency": "INR"},
+    {"symbol": "EURINR", "exchange": ExchangeCode.FOREX, "name": "EUR / INR (Euro to Indian Rupee)", "sector": "Forex INR", "currency": "INR"},
+    {"symbol": "GBPINR", "exchange": ExchangeCode.FOREX, "name": "GBP / INR (British Pound to Indian Rupee)", "sector": "Forex INR", "currency": "INR"},
+    {"symbol": "JPYINR", "exchange": ExchangeCode.FOREX, "name": "JPY / INR (Japanese Yen to Indian Rupee)", "sector": "Forex INR", "currency": "INR"},
+    {"symbol": "EURUSD", "exchange": ExchangeCode.FOREX, "name": "EUR / USD (Euro to US Dollar)", "sector": "Major Forex", "currency": "USD"},
+    {"symbol": "GBPUSD", "exchange": ExchangeCode.FOREX, "name": "GBP / USD (British Pound to US Dollar)", "sector": "Major Forex", "currency": "USD"},
+    {"symbol": "USDJPY", "exchange": ExchangeCode.FOREX, "name": "USD / JPY (US Dollar to Japanese Yen)", "sector": "Major Forex", "currency": "JPY"},
+    {"symbol": "AUDUSD", "exchange": ExchangeCode.FOREX, "name": "AUD / USD (Australian Dollar to US Dollar)", "sector": "Major Forex", "currency": "USD"},
+    {"symbol": "USDCAD", "exchange": ExchangeCode.FOREX, "name": "USD / CAD (US Dollar to Canadian Dollar)", "sector": "Major Forex", "currency": "CAD"},
+    {"symbol": "USDCHF", "exchange": ExchangeCode.FOREX, "name": "USD / CHF (US Dollar to Swiss Franc)", "sector": "Major Forex", "currency": "CHF"},
 ]
+
+
+def clean_canonical_symbol(symbol: str, exchange: Optional[ExchangeCode] = None) -> str:
+    """Normalize user-entered equity or forex ticker into canonical uppercase symbol."""
+    raw = symbol.strip().upper()
+    if exchange == ExchangeCode.FOREX or raw.endswith("=X") or "/" in raw:
+        return raw.replace("/", "").replace("-", "").removesuffix("=X")
+    return raw.removesuffix(".NS").removesuffix(".BO")
 
 
 def to_provider_symbol(symbol: str, exchange: ExchangeCode) -> str:
     """Convert canonical ticker + exchange into Yahoo Finance ticker syntax."""
-    clean = symbol.strip().upper().removesuffix(".NS").removesuffix(".BO")
+    clean = clean_canonical_symbol(symbol, exchange)
     if exchange == ExchangeCode.NSE:
         return f"{clean}.NS"
     if exchange == ExchangeCode.BSE:
         return f"{clean}.BO"
+    if exchange == ExchangeCode.FOREX:
+        return f"{clean}=X"
     return clean
 
 
-def infer_currency(exchange: ExchangeCode) -> str:
-    """Return native settlement currency for the exchange."""
-    return "INR" if exchange in (ExchangeCode.NSE, ExchangeCode.BSE) else "USD"
+def infer_currency(exchange: ExchangeCode, symbol: str = "") -> str:
+    """Return native quote/settlement currency for the exchange or Forex pair."""
+    if exchange in (ExchangeCode.NSE, ExchangeCode.BSE):
+        return "INR"
+    if exchange == ExchangeCode.FOREX:
+        clean = clean_canonical_symbol(symbol, ExchangeCode.FOREX)
+        if len(clean) == 6 and clean.isalpha():
+            return clean[3:]
+        return "USD"
+    return "USD"
 
 
 def infer_region(exchange: ExchangeCode) -> str:
     """Return market region label."""
-    return "INDIA" if exchange in (ExchangeCode.NSE, ExchangeCode.BSE) else "INTERNATIONAL"
+    if exchange in (ExchangeCode.NSE, ExchangeCode.BSE):
+        return "INDIA"
+    if exchange == ExchangeCode.FOREX:
+        return "FOREX"
+    return "INTERNATIONAL"
 
 
 def get_market_status(
@@ -75,6 +107,18 @@ def get_market_status(
 ) -> str:
     """Compute exchange session status (OPEN, PRE_MARKET, or CLOSED) in local exchange time."""
     current_utc = now_utc or datetime.now(timezone.utc)
+    if exchange == ExchangeCode.FOREX:
+        # Global Forex trades 24/5: Sun 22:00 UTC through Fri 22:00 UTC
+        wd = current_utc.weekday()
+        t_utc = current_utc.time()
+        if wd == 5:
+            return "CLOSED"
+        if wd == 6 and t_utc < time(22, 0):
+            return "CLOSED"
+        if wd == 4 and t_utc >= time(22, 0):
+            return "CLOSED"
+        return "OPEN"
+
     if exchange in (ExchangeCode.NSE, ExchangeCode.BSE):
         local = current_utc.astimezone(IST_TZ)
         if local.weekday() >= 5:
@@ -99,7 +143,7 @@ def get_market_status(
 
 def lookup_instrument_meta(symbol: str, exchange: ExchangeCode) -> InstrumentSearchResult:
     """Return catalog metadata for a ticker or construct a clean canonical entry."""
-    clean = symbol.strip().upper().removesuffix(".NS").removesuffix(".BO")
+    clean = clean_canonical_symbol(symbol, exchange)
     for item in CURATED_INSTRUMENTS:
         if item["symbol"] == clean and item["exchange"] == exchange:
             return InstrumentSearchResult(
@@ -111,13 +155,18 @@ def lookup_instrument_meta(symbol: str, exchange: ExchangeCode) -> InstrumentSea
                 currency=item["currency"],
                 market_region=infer_region(exchange),
             )
+    display_name = (
+        f"{clean[:3]} / {clean[3:]} (Forex)"
+        if exchange == ExchangeCode.FOREX and len(clean) == 6
+        else f"{clean} ({exchange.value})"
+    )
     return InstrumentSearchResult(
         symbol=clean,
         exchange=exchange,
         provider_symbol=to_provider_symbol(clean, exchange),
-        name=f"{clean} ({exchange.value})",
-        sector=None,
-        currency=infer_currency(exchange),
+        name=display_name,
+        sector="Forex" if exchange == ExchangeCode.FOREX else None,
+        currency=infer_currency(exchange, clean),
         market_region=infer_region(exchange),
     )
 
@@ -125,13 +174,18 @@ def lookup_instrument_meta(symbol: str, exchange: ExchangeCode) -> InstrumentSea
 def search_instruments(
     query: str = "", exchange: Optional[ExchangeCode] = None
 ) -> List[InstrumentSearchResult]:
-    """Search Indian and International instruments by symbol or company name."""
+    """Search Indian, International, and Forex instruments by symbol or name."""
     q = query.strip().upper()
+    q_clean = q.replace("/", "").replace("-", "")
     results: List[InstrumentSearchResult] = []
     for item in CURATED_INSTRUMENTS:
         if exchange and item["exchange"] != exchange:
             continue
-        if q and q not in item["symbol"] and q not in item["name"].upper():
+        if (
+            q
+            and q_clean not in item["symbol"]
+            and q not in item["name"].upper()
+        ):
             continue
         results.append(
             InstrumentSearchResult(
@@ -147,10 +201,10 @@ def search_instruments(
 
     # Allow querying any custom symbol directly on a chosen exchange
     if q and exchange is not None:
-        clean_q = q.removesuffix(".NS").removesuffix(".BO")
+        clean_q = clean_canonical_symbol(q, exchange)
         if clean_q.isalnum() and not any(
             r.symbol == clean_q and r.exchange == exchange for r in results
         ):
             results.append(lookup_instrument_meta(clean_q, exchange))
 
-    return results[:25]
+    return results[:30]

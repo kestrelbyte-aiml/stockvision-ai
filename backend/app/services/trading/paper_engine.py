@@ -28,7 +28,7 @@ from app.schemas.trading import (
     PortfolioSummaryResponse,
     TradeFillResponse,
 )
-from app.services.market_data.catalog import infer_currency
+from app.services.market_data.catalog import clean_canonical_symbol, infer_currency
 from app.services.market_data.provider import (
     MarketDataUnavailableError,
     market_data_provider,
@@ -39,8 +39,8 @@ PAPER_FEE_RATE = Decimal("0.0003")
 INITIAL_DEMO_CASH = Decimal("1000000.0000")
 
 
-def _clean_symbol(symbol: str) -> str:
-    return symbol.strip().upper().removesuffix(".NS").removesuffix(".BO")
+def _clean_symbol(symbol: str, exchange: Optional[ExchangeCode] = None) -> str:
+    return clean_canonical_symbol(symbol, exchange)
 
 
 def _should_fill_immediately(
@@ -189,7 +189,7 @@ async def submit_paper_order(
 ) -> OrderExecutionResponse:
     """Validate and execute or queue a paper order strictly on a DEMO account."""
     _enforce_demo_account(account)
-    clean_sym = _clean_symbol(payload.symbol)
+    clean_sym = _clean_symbol(payload.symbol, payload.exchange)
 
     try:
         quote = await market_data_provider.get_quote(clean_sym, payload.exchange)
@@ -449,7 +449,7 @@ async def get_portfolio_summary(
     pending_count = int(pending_res.scalar() or 0)
 
     async def value_position(pos: Position) -> PortfolioPositionResponse:
-        native_currency = infer_currency(pos.exchange)
+        native_currency = infer_currency(pos.exchange, pos.symbol)
         try:
             quote = await market_data_provider.get_quote(pos.symbol, pos.exchange)
             fx_float = await market_data_provider.get_fx_rate(

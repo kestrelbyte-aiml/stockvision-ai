@@ -60,6 +60,7 @@ class ExchangeCode(str, enum.Enum):
     BSE = "BSE"
     NASDAQ = "NASDAQ"
     NYSE = "NYSE"
+    FOREX = "FOREX"
 
 
 class ForecastModelType(str, enum.Enum):

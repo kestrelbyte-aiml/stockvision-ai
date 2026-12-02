@@ -33,7 +33,7 @@ async def test_root_and_health_endpoints() -> None:
             assert info_res.status_code == 200
             info_data = info_res.json()
             assert info_data["current_phase"] == 8
-            assert set(info_data["supported_markets"]) == {"NSE", "BSE", "NASDAQ", "NYSE"}
+            assert set(info_data["supported_markets"]) == {"NSE", "BSE", "NASDAQ", "NYSE", "FOREX"}
             assert set(info_data["planned_models"]) == {"LSTM", "RANDOM_FOREST", "XGBOOST"}
 
 

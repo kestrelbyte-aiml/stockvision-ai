@@ -1,4 +1,4 @@
-export type ExchangeCode = "NSE" | "BSE" | "NASDAQ" | "NYSE";
+export type ExchangeCode = "NSE" | "BSE" | "NASDAQ" | "NYSE" | "FOREX";
 
 export interface InstrumentSearchResult {
   symbol: string;
