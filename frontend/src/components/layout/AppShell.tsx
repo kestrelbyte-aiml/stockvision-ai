@@ -8,11 +8,13 @@ import {
   Filter,
   Lock,
   LogOut,
+  MessageSquare,
   Newspaper,
   ShieldAlert,
   ShieldCheck,
   Wallet,
 } from "lucide-react";
+import { LiveTickerTape } from "../common/LiveTickerTape";
 import { useAuth } from "../../context/AuthContext";
 import { formatMoney } from "../../utils/format";
 
@@ -35,6 +37,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: "AI Forecast Lab", to: "/ai", phase: 6, icon: BrainCircuit },
   { label: "Screener & Watchlists", to: "/screener", phase: 4, icon: Filter },
   { label: "News & Sentiment", to: "/news", phase: 4, icon: Newspaper },
+  { label: "Trader Forums", to: "/forums", phase: 9, icon: MessageSquare },
   { label: "Live Broker Gateway", to: "/broker", phase: 7, icon: ShieldCheck },
   { label: "Accounts & Isolation", to: "/accounts", phase: 2, icon: Wallet },
   { label: "System & Architecture", to: "/system", phase: 1, icon: Activity },
@@ -161,6 +164,9 @@ export function AppShell({
           )}
         </div>
       </div>
+
+      {/* Live Market Ticker Tape */}
+      <LiveTickerTape />
 
       <div className="flex flex-1 min-h-0 flex-col md:flex-row">
         {/* Mobile Horizontal Navigation */}

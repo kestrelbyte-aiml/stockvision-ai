@@ -75,6 +75,14 @@ class SentimentLabel(str, enum.Enum):
     BEARISH = "BEARISH"
 
 
+class ForumCategory(str, enum.Enum):
+    GENERAL = "GENERAL"
+    NSE_BSE = "NSE_BSE"
+    US_MARKETS = "US_MARKETS"
+    FOREX = "FOREX"
+    AI_STRATEGIES = "AI_STRATEGIES"
+
+
 class User(Base, TimestampMixin):
     """Application user identity and platform preferences."""
 
@@ -389,3 +397,72 @@ class NewsSentiment(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False
     )
+
+
+class ForumPost(Base, TimestampMixin):
+    """Community trader forum thread with optional market ticker tag."""
+
+    __tablename__ = "forum_posts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    author_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    category: Mapped[str] = mapped_column(String(30), index=True, default="GENERAL", nullable=False)
+    symbol: Mapped[Optional[str]] = mapped_column(String(30), index=True, nullable=True)
+    exchange: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    sentiment_bias: Mapped[str] = mapped_column(String(20), default="NEUTRAL", nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    likes_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    comments: Mapped[list["ForumComment"]] = relationship(
+        back_populates="post", cascade="all, delete-orphan"
+    )
+    likes: Mapped[list["ForumPostLike"]] = relationship(
+        back_populates="post", cascade="all, delete-orphan"
+    )
+
+
+class ForumComment(Base):
+    """Reply comment on a trader forum discussion thread."""
+
+    __tablename__ = "forum_comments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    post_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("forum_posts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    author_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    post: Mapped["ForumPost"] = relationship(back_populates="comments")
+
+
+class ForumPostLike(Base):
+    """Per-user upvote record preventing duplicate likes on a forum thread."""
+
+    __tablename__ = "forum_post_likes"
+    __table_args__ = (
+        UniqueConstraint("post_id", "user_id", name="uq_forum_post_like_user"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    post_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("forum_posts.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, nullable=False
+    )
+
+    post: Mapped["ForumPost"] = relationship(back_populates="likes")

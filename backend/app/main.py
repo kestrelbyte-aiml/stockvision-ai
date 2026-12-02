@@ -11,6 +11,7 @@ from app.api.v1.accounts import router as accounts_router
 from app.api.v1.ai import router as ai_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.broker import router as broker_router
+from app.api.v1.forums import router as forums_router
 from app.api.v1.health import router as health_router
 from app.api.v1.markets import router as markets_router
 from app.api.v1.news import router as news_router
@@ -83,6 +84,7 @@ app.include_router(trading_router, prefix="/api/v1")
 app.include_router(risk_router, prefix="/api/v1")
 app.include_router(ai_router, prefix="/api/v1")
 app.include_router(broker_router, prefix="/api/v1")
+app.include_router(forums_router, prefix="/api/v1")
 app.include_router(quotes_ws_router)
 
 

@@ -1,9 +1,10 @@
 """Verified market data provider adapter (Yahoo Finance) with OS truststore TLS & TTL caching."""
 
+import asyncio
 import ssl
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import httpx
 import pandas as pd
@@ -21,8 +22,8 @@ from app.services.market_data.catalog import (
 )
 from app.services.market_data.indicators import compute_indicators
 
-ALLOWED_INTERVALS = {"5m", "15m", "1h", "1d", "1wk"}
-ALLOWED_PERIODS = {"5d", "1mo", "3mo", "6mo", "1y", "2y", "5y"}
+ALLOWED_INTERVALS = {"1m", "5m", "15m", "1h", "1d", "1wk"}
+ALLOWED_PERIODS = {"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y"}
 
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 YAHOO_HEADERS = {
@@ -42,7 +43,7 @@ class YahooFinanceProvider:
     feed_type = "DELAYED_OR_EOD"
     is_delayed = True
 
-    def __init__(self, quote_ttl_seconds: int = 15, history_ttl_seconds: int = 60) -> None:
+    def __init__(self, quote_ttl_seconds: int = 3, history_ttl_seconds: int = 20) -> None:
         self._quote_ttl = quote_ttl_seconds
         self._history_ttl = history_ttl_seconds
         self._quote_cache: Dict[str, Tuple[float, MarketQuoteResponse]] = {}
@@ -124,10 +125,19 @@ class YahooFinanceProvider:
         if cached and (now_mono - cached[0]) < self._quote_ttl:
             return cached[1]
 
-        result = await self._fetch_chart_payload(
-            meta.provider_symbol, interval="1d", period="5d"
-        )
-        df = self._chart_result_to_dataframe(result)
+        try:
+            result = await self._fetch_chart_payload(
+                meta.provider_symbol, interval="1m", period="1d"
+            )
+            df = self._chart_result_to_dataframe(result)
+            if df.empty and (result.get("meta") or {}).get("regularMarketPrice") is None:
+                raise MarketDataUnavailableError("Empty 1m intraday frame")
+        except MarketDataUnavailableError:
+            result = await self._fetch_chart_payload(
+                meta.provider_symbol, interval="1d", period="5d"
+            )
+            df = self._chart_result_to_dataframe(result)
+
         chart_meta: dict[str, Any] = result.get("meta") or {}
 
         if df.empty and chart_meta.get("regularMarketPrice") is None:
@@ -179,6 +189,10 @@ class YahooFinanceProvider:
 
         change = round(last_price - prev_close, 4)
         change_pct = round((change / prev_close) * 100, 2) if prev_close else 0.0
+        age_seconds = abs((datetime.now(timezone.utc) - as_of).total_seconds())
+        is_realtime_fresh = age_seconds <= 180
+        feed_type = "REALTIME_INTRADAY" if is_realtime_fresh else self.feed_type
+        is_delayed = not is_realtime_fresh
 
         quote = MarketQuoteResponse(
             symbol=meta.symbol,
@@ -197,11 +211,33 @@ class YahooFinanceProvider:
             as_of_utc=as_of,
             market_status=get_market_status(exchange),
             source=self.source_name,
-            feed_type=self.feed_type,
-            is_delayed=self.is_delayed,
+            feed_type=feed_type,
+            is_delayed=is_delayed,
         )
         self._quote_cache[cache_key] = (now_mono, quote)
         return quote
+
+    async def get_ticker_tape(self) -> List[MarketQuoteResponse]:
+        """Fetch live verified quotes for flagship India, US, and Forex instruments."""
+        targets = [
+            ("RELIANCE", ExchangeCode.NSE),
+            ("TCS", ExchangeCode.NSE),
+            ("HDFCBANK", ExchangeCode.NSE),
+            ("AAPL", ExchangeCode.NASDAQ),
+            ("NVDA", ExchangeCode.NASDAQ),
+            ("USDINR", ExchangeCode.FOREX),
+            ("EURUSD", ExchangeCode.FOREX),
+            ("GBPUSD", ExchangeCode.FOREX),
+        ]
+
+        async def _safe_fetch(sym: str, ex: ExchangeCode) -> Optional[MarketQuoteResponse]:
+            try:
+                return await self.get_quote(sym, ex)
+            except Exception:
+                return None
+
+        results = await asyncio.gather(*(_safe_fetch(s, e) for s, e in targets))
+        return [q for q in results if q is not None]
 
     async def get_fx_rate(self, from_currency: str, to_currency: str) -> float:
         """Retrieve verified spot FX conversion rate (e.g. USD -> INR)."""

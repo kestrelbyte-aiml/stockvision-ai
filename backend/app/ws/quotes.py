@@ -67,7 +67,7 @@ async def quote_stream(
                 except Exception:
                     break
             try:
-                await asyncio.wait_for(stop_event.wait(), timeout=12.0)
+                await asyncio.wait_for(stop_event.wait(), timeout=3.0)
             except asyncio.TimeoutError:
                 continue
 

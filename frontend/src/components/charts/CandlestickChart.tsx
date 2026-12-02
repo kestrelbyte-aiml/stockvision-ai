@@ -4,9 +4,10 @@ import {
   CrosshairMode,
   createChart,
   type IChartApi,
+  type ISeriesApi,
   type UTCTimestamp,
 } from "lightweight-charts";
-import type { CandleBar, IndicatorBundle } from "../../types/markets";
+import type { CandleBar, IndicatorBundle, MarketQuote } from "../../types/markets";
 
 export interface ActiveIndicators {
   sma20: boolean;
@@ -22,6 +23,7 @@ interface CandlestickChartProps {
   candles: CandleBar[];
   indicators: IndicatorBundle;
   activeIndicators: ActiveIndicators;
+  liveQuote?: MarketQuote | null;
 }
 
 function toLinePoints(
@@ -36,10 +38,13 @@ export function CandlestickChart({
   candles,
   indicators,
   activeIndicators,
+  liveQuote,
 }: CandlestickChartProps) {
   const mainContainerRef = useRef<HTMLDivElement | null>(null);
   const rsiContainerRef = useRef<HTMLDivElement | null>(null);
   const macdContainerRef = useRef<HTMLDivElement | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const lastCandleRef = useRef<CandleBar | null>(null);
 
   useEffect(() => {
     const container = mainContainerRef.current;
@@ -82,6 +87,8 @@ export function CandlestickChart({
         close: c.close,
       }))
     );
+    candleSeriesRef.current = candleSeries;
+    lastCandleRef.current = candles[candles.length - 1] ?? null;
 
     const volumeSeries = chart.addHistogramSeries({
       priceFormat: { type: "volume" },
@@ -172,9 +179,34 @@ export function CandlestickChart({
 
     return () => {
       observer.disconnect();
+      candleSeriesRef.current = null;
       chart.remove();
     };
   }, [candles, indicators, activeIndicators]);
+
+  // Smoothly update the latest candle when a real-time WebSocket tick arrives
+  useEffect(() => {
+    const series = candleSeriesRef.current;
+    const lastBar = lastCandleRef.current;
+    if (!series || !lastBar || !liveQuote) return;
+    const price = liveQuote.last_price;
+    if (!Number.isFinite(price) || price <= 0) return;
+
+    const updatedBar: CandleBar = {
+      ...lastBar,
+      high: Math.max(lastBar.high, price),
+      low: Math.min(lastBar.low, price),
+      close: price,
+    };
+    lastCandleRef.current = updatedBar;
+    series.update({
+      time: updatedBar.time as UTCTimestamp,
+      open: updatedBar.open,
+      high: updatedBar.high,
+      low: updatedBar.low,
+      close: updatedBar.close,
+    });
+  }, [liveQuote]);
 
   useEffect(() => {
     const container = rsiContainerRef.current;

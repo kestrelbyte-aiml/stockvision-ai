@@ -7,6 +7,7 @@ import { AccountOverviewPage } from "./pages/AccountOverviewPage";
 import { AuthPage } from "./pages/AuthPage";
 import { DemoTradingPage } from "./pages/DemoTradingPage";
 import { ForecastLabPage } from "./pages/ForecastLabPage";
+import { ForumsPage } from "./pages/ForumsPage";
 import { LiveBrokerPage } from "./pages/LiveBrokerPage";
 import { MarketsPage } from "./pages/MarketsPage";
 import { NewsSentimentPage } from "./pages/NewsSentimentPage";
@@ -71,6 +72,7 @@ function AuthenticatedTerminal() {
         <Route path="/ai" element={<ForecastLabPage />} />
         <Route path="/screener" element={<ScreenerWatchlistsPage />} />
         <Route path="/news" element={<NewsSentimentPage />} />
+        <Route path="/forums" element={<ForumsPage />} />
         <Route path="/broker" element={<LiveBrokerPage />} />
         <Route path="/accounts" element={<AccountOverviewPage />} />
         <Route

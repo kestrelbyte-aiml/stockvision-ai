@@ -30,6 +30,14 @@ async def search_market_instruments(
     return search_instruments(query=q, exchange=exchange)
 
 
+@router.get("/ticker-tape", response_model=List[MarketQuoteResponse])
+async def get_market_ticker_tape(
+    _current_user: User = Depends(get_current_user),
+) -> List[MarketQuoteResponse]:
+    """Return live verified flagship quotes across NSE, NASDAQ, and FOREX."""
+    return await market_data_provider.get_ticker_tape()
+
+
 @router.get("/quote", response_model=MarketQuoteResponse)
 async def get_market_quote(
     symbol: str = Query(..., min_length=1, max_length=30),

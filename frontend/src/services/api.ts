@@ -18,6 +18,7 @@ import type {
   ModelSelection,
   SavedForecastRunSummary,
 } from "../types/forecasting";
+import type { ForumCategory, ForumPost } from "../types/forums";
 import type {
   ExchangeCode,
   HistoricalMarketData,
@@ -376,4 +377,54 @@ export async function executeLiveOrder(payload: {
     payload
   );
   return data;
+}
+
+export async function fetchTickerTape(): Promise<MarketQuote[]> {
+  const { data } = await apiClient.get<MarketQuote[]>("/markets/ticker-tape");
+  return data;
+}
+
+export async function fetchForumPosts(params?: {
+  category?: string;
+  symbol?: string;
+  q?: string;
+}): Promise<ForumPost[]> {
+  const { data } = await apiClient.get<ForumPost[]>("/forums/posts", {
+    params,
+  });
+  return data;
+}
+
+export async function createForumPost(payload: {
+  title: string;
+  content: string;
+  category: ForumCategory;
+  symbol?: string;
+  exchange?: ExchangeCode;
+  sentiment_bias: "BULLISH" | "NEUTRAL" | "BEARISH";
+}): Promise<ForumPost> {
+  const { data } = await apiClient.post<ForumPost>("/forums/posts", payload);
+  return data;
+}
+
+export async function createForumComment(
+  postId: string,
+  content: string
+): Promise<ForumPost> {
+  const { data } = await apiClient.post<ForumPost>(
+    `/forums/posts/${postId}/comments`,
+    { content }
+  );
+  return data;
+}
+
+export async function toggleForumLike(postId: string): Promise<ForumPost> {
+  const { data } = await apiClient.post<ForumPost>(
+    `/forums/posts/${postId}/like`
+  );
+  return data;
+}
+
+export async function deleteForumPost(postId: string): Promise<void> {
+  await apiClient.delete(`/forums/posts/${postId}`);
 }

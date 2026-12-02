@@ -6,6 +6,7 @@ import {
   BrainCircuit,
   Briefcase,
   Globe,
+  MessageSquare,
   Radio,
   RefreshCw,
   Search,
@@ -45,13 +46,15 @@ const QUICK_TICKERS: { symbol: string; exchange: ExchangeCode; label: string }[]
 ];
 
 const INTERVAL_OPTIONS = [
+  { value: "1m", label: "1m (Live)", defaultPeriod: "1d" },
+  { value: "5m", label: "5m", defaultPeriod: "5d" },
   { value: "15m", label: "15m", defaultPeriod: "5d" },
   { value: "1h", label: "1H", defaultPeriod: "1mo" },
   { value: "1d", label: "1D", defaultPeriod: "6mo" },
   { value: "1wk", label: "1W", defaultPeriod: "2y" },
 ];
 
-const PERIOD_OPTIONS = ["5d", "1mo", "3mo", "6mo", "1y", "2y"];
+const PERIOD_OPTIONS = ["1d", "5d", "1mo", "3mo", "6mo", "1y", "2y"];
 
 export function MarketsPage() {
   const navigate = useNavigate();
@@ -253,6 +256,19 @@ export function MarketsPage() {
             type="button"
             onClick={() =>
               navigate(
+                `/forums?symbol=${encodeURIComponent(selectedSymbol)}&exchange=${selectedExchange}`
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg bg-panel hover:bg-elevated border border-borderSubtle px-3 py-2 text-xs font-medium text-slate-200 transition"
+          >
+            <MessageSquare className="h-3.5 w-3.5 text-accentBlue" />
+            Forum
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              navigate(
                 `/ai?symbol=${encodeURIComponent(selectedSymbol)}&exchange=${selectedExchange}`
               )
             }
@@ -347,7 +363,13 @@ export function MarketsPage() {
               >
                 MARKET: {displayQuote.market_status}
               </span>
-              <span className="inline-flex items-center gap-1 rounded bg-accentAmber/10 border border-accentAmber/30 px-2 py-0.5 text-[11px] font-mono text-amber-200">
+              <span
+                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-mono ${
+                  !displayQuote.is_delayed
+                    ? "bg-accentEmerald/15 border-accentEmerald/30 text-accentEmerald"
+                    : "bg-accentAmber/10 border-accentAmber/30 text-amber-200"
+                }`}
+              >
                 {displayQuote.source} • {displayQuote.feed_type}
               </span>
             </div>
@@ -432,7 +454,12 @@ export function MarketsPage() {
               type="button"
               onClick={() => {
                 setInterval(opt.value);
-                if (opt.value === "15m" && !["5d", "1mo"].includes(period)) {
+                if (opt.value === "1m") {
+                  setPeriod("1d");
+                } else if (
+                  (opt.value === "5m" || opt.value === "15m") &&
+                  !["1d", "5d", "1mo"].includes(period)
+                ) {
                   setPeriod(opt.defaultPeriod);
                 }
               }}
@@ -505,6 +532,7 @@ export function MarketsPage() {
           candles={history.candles}
           indicators={history.indicators}
           activeIndicators={activeIndicators}
+          liveQuote={displayQuote}
         />
       ) : null}
     </div>
