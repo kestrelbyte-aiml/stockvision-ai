@@ -35,12 +35,18 @@ from app.services.market_data.provider import MarketDataUnavailableError, market
 from app.services.news.news_service import fetch_market_news_sentiment
 
 _DASHBOARD_CACHE: Optional[Tuple[float, AdvancedDashboardResponse]] = None
-_DASHBOARD_TTL_SECONDS = 30
+_DASHBOARD_TTL_SECONDS = 60
+_NSE_CACHE: Optional[Tuple[float, Tuple[InstitutionalFeedBlock, InstitutionalFeedBlock]]] = None
 _SSL_CTX = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
 async def _fetch_nse_institutional_feeds() -> Tuple[InstitutionalFeedBlock, InstitutionalFeedBlock]:
     """Attempt verified NSE public FII/DII and IPO endpoints with strict honesty on unavailability."""
+    global _NSE_CACHE
+    now_mono = time.monotonic()
+    if _NSE_CACHE is not None and (now_mono - _NSE_CACHE[0]) < 300:
+        return _NSE_CACHE[1]
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         "Accept": "application/json,text/plain,*/*",
@@ -62,7 +68,7 @@ async def _fetch_nse_institutional_feeds() -> Tuple[InstitutionalFeedBlock, Inst
     )
     try:
         async with httpx.AsyncClient(
-            verify=_SSL_CTX, headers=headers, timeout=4.5, follow_redirects=True
+            verify=_SSL_CTX, headers=headers, timeout=2.5, follow_redirects=True
         ) as client:
             await client.get("https://www.nseindia.com")
             try:
@@ -100,7 +106,9 @@ async def _fetch_nse_institutional_feeds() -> Tuple[InstitutionalFeedBlock, Inst
                 pass
     except Exception:
         pass
-    return fii_block, ipo_block
+    pair = (fii_block, ipo_block)
+    _NSE_CACHE = (now_mono, pair)
+    return pair
 
 
 async def get_advanced_dashboard(force_refresh: bool = False) -> AdvancedDashboardResponse:
@@ -130,7 +138,7 @@ async def get_advanced_dashboard(force_refresh: bool = False) -> AdvancedDashboa
         if item["exchange"] in (ExchangeCode.NSE, ExchangeCode.NASDAQ, ExchangeCode.NYSE)
     ]
 
-    sem = asyncio.Semaphore(10)
+    sem = asyncio.Semaphore(18)
 
     async def _safe_quote(sym: str, ex: ExchangeCode) -> Optional[MarketQuoteResponse]:
         async with sem:

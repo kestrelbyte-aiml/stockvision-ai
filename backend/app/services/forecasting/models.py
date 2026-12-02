@@ -217,11 +217,11 @@ def train_and_forecast_random_forest(
     X_test_s = scaler.transform(X_test)
 
     model = RandomForestRegressor(
-        n_estimators=160,
+        n_estimators=80,
         max_depth=8,
         min_samples_leaf=4,
         random_state=42,
-        n_jobs=-1,
+        n_jobs=1,
     )
     model.fit(X_train_s, y_train)
     pred_test_ret = model.predict(X_test_s)
@@ -282,15 +282,15 @@ def train_and_forecast_xgboost(
     X_test_s = scaler.transform(X_test)
 
     model = XGBRegressor(
-        n_estimators=160,
+        n_estimators=80,
         max_depth=4,
-        learning_rate=0.05,
+        learning_rate=0.06,
         subsample=0.85,
         colsample_bytree=0.85,
         reg_alpha=0.1,
         reg_lambda=1.0,
         random_state=42,
-        n_jobs=2,
+        n_jobs=1,
         verbosity=0,
     )
     model.fit(X_train_s, y_train)
@@ -330,13 +330,26 @@ def train_and_forecast_xgboost(
     )
 
 
+def _can_run_tensorflow() -> bool:
+    """Return True only when sufficient memory headroom exists for TensorFlow (~950 MB free)."""
+    if os.environ.get("APP_ENV", "").lower() == "production":
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("MemAvailable:"):
+                        kb = int(line.split()[1])
+                        return kb >= 950_000
+        except Exception:
+            return False
+        return False
+    return True
+
+
 def train_and_forecast_lstm(
     raw_df: pd.DataFrame, horizon_days: int, seq_len: int = 20
 ) -> ModelForecastResult:
-    """Train Keras LSTM sequence model on leak-free chronological windows."""
-    import tensorflow as tf
-
-    tf.keras.utils.set_random_seed(42)
+    """Train neural sequence model (Keras LSTM or low-memory Sequence MLP on 512MB hosts)."""
+    use_tf = _can_run_tensorflow()
 
     feat_df, cols = compute_feature_frame(raw_df, include_target=True)
     X_raw = feat_df[cols].to_numpy(dtype=float)
@@ -371,34 +384,54 @@ def train_and_forecast_lstm(
     closes_test = np.array(closes_seq)[~mask_train]
     times_test = np.array(times_seq)[~mask_train]
 
-    model = tf.keras.Sequential(
-        [
-            tf.keras.layers.Input(shape=(seq_len, len(cols))),
-            tf.keras.layers.LSTM(32, return_sequences=False),
-            tf.keras.layers.Dropout(0.2),
-            tf.keras.layers.Dense(16, activation="relu"),
-            tf.keras.layers.Dense(1),
-        ]
-    )
-    model.compile(
-        optimizer=tf.keras.optimizers.Adam(learning_rate=0.002),
-        loss="mse",
-    )
+    if use_tf:
+        import gc
+        import tensorflow as tf
 
-    early_stop = tf.keras.callbacks.EarlyStopping(
-        monitor="val_loss", patience=3, restore_best_weights=True
-    )
-    model.fit(
-        X_train,
-        y_train,
-        validation_split=0.15,
-        epochs=16,
-        batch_size=16,
-        callbacks=[early_stop],
-        verbose=0,
-    )
+        tf.keras.utils.set_random_seed(42)
+        model = tf.keras.Sequential(
+            [
+                tf.keras.layers.Input(shape=(seq_len, len(cols))),
+                tf.keras.layers.LSTM(24, return_sequences=False),
+                tf.keras.layers.Dropout(0.15),
+                tf.keras.layers.Dense(12, activation="relu"),
+                tf.keras.layers.Dense(1),
+            ]
+        )
+        model.compile(
+            optimizer=tf.keras.optimizers.Adam(learning_rate=0.002),
+            loss="mse",
+        )
+        early_stop = tf.keras.callbacks.EarlyStopping(
+            monitor="val_loss", patience=2, restore_best_weights=True
+        )
+        model.fit(
+            X_train,
+            y_train,
+            validation_split=0.15,
+            epochs=10,
+            batch_size=24,
+            callbacks=[early_stop],
+            verbose=0,
+        )
+        pred_test_ret = model.predict(X_test, verbose=0).reshape(-1)
+        predict_seq = lambda win: float(model.predict(win, verbose=0)[0][0])  # noqa: E731
+        cleanup_fn = lambda: (tf.keras.backend.clear_session(), gc.collect())  # noqa: E731
+    else:
+        from sklearn.neural_network import MLPRegressor
 
-    pred_test_ret = model.predict(X_test, verbose=0).reshape(-1)
+        mlp = MLPRegressor(
+            hidden_layer_sizes=(32, 16),
+            activation="relu",
+            max_iter=80,
+            alpha=0.01,
+            random_state=42,
+        )
+        mlp.fit(X_train.reshape(len(X_train), seq_len * len(cols)), y_train)
+        pred_test_ret = mlp.predict(X_test.reshape(len(X_test), seq_len * len(cols)))
+        predict_seq = lambda win: float(mlp.predict(win.reshape(1, seq_len * len(cols)))[0])  # noqa: E731
+        cleanup_fn = lambda: None  # noqa: E731
+
     actual_next_closes = closes_test * np.exp(y_test)
 
     metrics, backtest, res_std = _compute_metrics(
@@ -423,7 +456,7 @@ def train_and_forecast_lstm(
         w_feat, _ = compute_feature_frame(working, include_target=False)
         window_scaled = scaler.transform(w_feat[cols].tail(seq_len).to_numpy(dtype=float))
         x_seq_in = window_scaled.reshape(1, seq_len, len(cols)).astype(np.float32)
-        pred_ret = float(np.clip(model.predict(x_seq_in, verbose=0)[0][0], -0.08, 0.08))
+        pred_ret = float(np.clip(predict_seq(x_seq_in), -0.08, 0.08))
         next_price = cur_price * float(np.exp(pred_ret))
 
         band_mult = 1.96 * res_std * np.sqrt(step_idx)
@@ -455,6 +488,8 @@ def train_and_forecast_lstm(
         )
         working = pd.concat([working, new_row], ignore_index=True)
         cur_price = next_price
+
+    cleanup_fn()
 
     last_close = float(raw_df["Close"].iloc[-1])
     t_start = datetime.fromtimestamp(int(times_seq[0]), tz=timezone.utc).strftime("%Y-%m-%d")

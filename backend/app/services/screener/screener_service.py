@@ -1,7 +1,8 @@
 """Multi-market technical stock screener powered by verified OHLCV data."""
 
 import asyncio
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
+import time
 
 from app.db.models import ExchangeCode
 from app.schemas.screener import ScreenerItemResponse, ScreenerResponse
@@ -11,6 +12,9 @@ from app.services.market_data.catalog import (
     to_provider_symbol,
 )
 from app.services.market_data.provider import market_data_provider
+
+_SCREENER_CACHE: Dict[str, Tuple[float, ScreenerResponse]] = {}
+_SCREENER_TTL_SECONDS = 30.0
 
 
 def _latest_valid(points: list) -> Optional[float]:
@@ -37,6 +41,12 @@ async def run_stock_screener(
     sort_dir: str = "desc",
 ) -> ScreenerResponse:
     """Screen Indian, International, Index, Crypto, and Forex instruments using verified technical indicators."""
+    cache_key = f"{region}|{exchange}|{sector}|{search}|{min_rsi}|{max_rsi}|{trend}|{min_change_pct}|{max_change_pct}|{min_price}|{max_price}|{min_volume}|{sort_by}|{sort_dir}"
+    now_mono = time.monotonic()
+    cached = _SCREENER_CACHE.get(cache_key)
+    if cached and (now_mono - cached[0]) < _SCREENER_TTL_SECONDS:
+        return cached[1]
+
     candidates = []
     q_search = search.strip().upper() if search else ""
     q_sector = sector.strip().upper() if sector and sector.upper() != "ALL" else ""
@@ -56,7 +66,7 @@ async def run_stock_screener(
             continue
         candidates.append(item)
 
-    semaphore = asyncio.Semaphore(6)
+    semaphore = asyncio.Semaphore(16)
     unavailable_count = 0
 
     async def scan_one(item: dict) -> Optional[ScreenerItemResponse]:
@@ -182,7 +192,7 @@ async def run_stock_screener(
     sort_fn = key_map.get(sort_by.lower(), key_map["abs_change"])
     filtered.sort(key=sort_fn, reverse=reverse)
 
-    return ScreenerResponse(
+    resp = ScreenerResponse(
         total_scanned=len(candidates),
         matched_count=len(filtered),
         unavailable_count=unavailable_count,
@@ -190,3 +200,5 @@ async def run_stock_screener(
         feed_type=market_data_provider.feed_type,
         items=filtered,
     )
+    _SCREENER_CACHE[cache_key] = (now_mono, resp)
+    return resp

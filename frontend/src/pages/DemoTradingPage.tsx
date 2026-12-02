@@ -523,7 +523,8 @@ export function DemoTradingPage() {
                 <div className="flex justify-between text-slate-400">
                   <span>Simulated Fee (0.03%):</span>
                   <span>
-                    {formatMoney(estNotionalNative * 0.0003, quote.currency)}
+                    {quote.currency}{" "}
+                    {(estNotionalNative * 0.0003).toFixed(2)}
                   </span>
                 </div>
               </div>

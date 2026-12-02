@@ -70,6 +70,47 @@ const INTERVAL_OPTIONS = [
 
 const PERIOD_OPTIONS = ["1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y"];
 
+function CandleCountdown({
+  interval,
+  isOpen,
+}: {
+  interval: string;
+  isOpen: boolean;
+}) {
+  const [label, setLabel] = useState("");
+
+  useEffect(() => {
+    const secMap: Record<string, number> = {
+      "1m": 60,
+      "5m": 300,
+      "15m": 900,
+      "1h": 3600,
+    };
+    const barSec = secMap[interval];
+    if (!barSec || !isOpen) {
+      setLabel("");
+      return;
+    }
+    const tick = () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const rem = barSec - (nowSec % barSec);
+      const mins = Math.floor(rem / 60);
+      const secs = rem % 60;
+      setLabel(`${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`);
+    };
+    tick();
+    const t = window.setInterval(tick, 1000);
+    return () => window.clearInterval(t);
+  }, [interval, isOpen]);
+
+  if (!label) return null;
+  return (
+    <span className="rounded bg-canvas border border-borderSubtle px-2.5 py-1 font-mono text-[11px] text-accentEmerald">
+      Next {interval} Candle: {label}
+    </span>
+  );
+}
+
 export function MarketsPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -87,8 +128,25 @@ export function MarketsPage() {
   const [watchFeedback, setWatchFeedback] = useState<string | null>(null);
   const [interval, setInterval] = useState<string>(hasQueryParam ? "1d" : "1m");
   const [period, setPeriod] = useState<string>(hasQueryParam ? "6mo" : "1d");
-  const [countdownLabel, setCountdownLabel] = useState<string>("");
   const [chartType, setChartType] = useState<ChartSeriesStyle>("CANDLESTICK");
+
+  // Sync URL query params when navigating via LiveTickerTape or Dashboard links
+  const urlSym = searchParams.get("symbol")?.toUpperCase();
+  const urlEx = searchParams.get("exchange")?.toUpperCase() as ExchangeCode | undefined;
+  useEffect(() => {
+    if (urlSym && urlEx) {
+      setSelectedSymbol(urlSym);
+      setSelectedExchange(urlEx);
+      if (urlEx === "CRYPTO" || urlEx === "FOREX") {
+        setInterval("1m");
+        setPeriod("1d");
+      } else {
+        setInterval("1d");
+        setPeriod("6mo");
+      }
+      setTrendline(null);
+    }
+  }, [urlSym, urlEx]);
 
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchExchange, setSearchExchange] = useState<ExchangeCode | "ALL">("ALL");
@@ -125,32 +183,6 @@ export function MarketsPage() {
     selectedSymbol,
     selectedExchange
   );
-
-  useEffect(() => {
-    const secMap: Record<string, number> = {
-      "1m": 60,
-      "5m": 300,
-      "15m": 900,
-      "1h": 3600,
-    };
-    const barSec = secMap[interval];
-    if (!barSec) {
-      setCountdownLabel("");
-      return;
-    }
-    const updateTimer = () => {
-      const nowSec = Math.floor(Date.now() / 1000);
-      const rem = barSec - (nowSec % barSec);
-      const mins = Math.floor(rem / 60);
-      const secs = rem % 60;
-      setCountdownLabel(
-        `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
-      );
-    };
-    updateTimer();
-    const t = window.setInterval(updateTimer, 1000);
-    return () => window.clearInterval(t);
-  }, [interval]);
 
   const displayQuote = useMemo(() => {
     if (
@@ -409,8 +441,9 @@ export function MarketsPage() {
 
       {/* Live Quote Summary Header */}
       {displayQuote && (
-        <div className="rounded-xl bg-panel border border-borderSubtle p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
+        <div className="rounded-xl bg-panel border border-borderSubtle p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-xl font-bold text-white">{displayQuote.name}</h2>
               <span className="rounded bg-elevated px-2 py-0.5 text-[11px] font-mono text-accentCyan border border-borderSubtle">
@@ -461,12 +494,62 @@ export function MarketsPage() {
               {new Date(displayQuote.as_of_utc).toLocaleString()}
               {feedNotice ? ` • ${feedNotice}` : ""}
             </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(`/stocks/${selectedExchange}/${selectedSymbol}`)
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
+              >
+                <ExternalLink className="h-3.5 w-3.5 text-accentCyan" /> Full Detail &amp; DNA
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(`/trading?symbol=${selectedSymbol}&exchange=${selectedExchange}`)
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-accentBlue hover:bg-blue-600 px-3 py-2 text-xs font-semibold text-white"
+              >
+                <Briefcase className="h-3.5 w-3.5" /> Trade
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(`/ai?symbol=${selectedSymbol}&exchange=${selectedExchange}`)
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
+              >
+                <BrainCircuit className="h-3.5 w-3.5 text-accentCyan" /> Forecast
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleAddWatchlist()}
+                className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
+              >
+                <Star className="h-3.5 w-3.5 text-accentAmber" /> Watchlist
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  navigate(`/forums?symbol=${selectedSymbol}&exchange=${selectedExchange}`)
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-accentBlue" /> Forum
+              </button>
+            </div>
           </div>
+          {watchFeedback && (
+            <p className="text-[11px] text-accentCyan">{watchFeedback}</p>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
             <div className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2">
               <div className="text-[10px] text-slate-400">Day High</div>
-              <div className="text-slate-100 tabular-nums">
+              <div className="text-slate-100 tabular-nums whitespace-nowrap">
                 {displayQuote.day_high !== null
                   ? formatMoney(displayQuote.day_high, displayQuote.currency)
                   : "—"}
@@ -474,7 +557,7 @@ export function MarketsPage() {
             </div>
             <div className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2">
               <div className="text-[10px] text-slate-400">Day Low</div>
-              <div className="text-slate-100 tabular-nums">
+              <div className="text-slate-100 tabular-nums whitespace-nowrap">
                 {displayQuote.day_low !== null
                   ? formatMoney(displayQuote.day_low, displayQuote.currency)
                   : "—"}
@@ -482,69 +565,20 @@ export function MarketsPage() {
             </div>
             <div className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2">
               <div className="text-[10px] text-slate-400">52W H / L</div>
-              <div className="text-slate-100 tabular-nums">
+              <div className="text-slate-100 tabular-nums whitespace-nowrap">
                 {displayQuote.fifty_two_week_high ?? "—"} /{" "}
                 {displayQuote.fifty_two_week_low ?? "—"}
               </div>
             </div>
             <div className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2">
               <div className="text-[10px] text-slate-400">Volume</div>
-              <div className="text-slate-100 tabular-nums">
+              <div className="text-slate-100 tabular-nums whitespace-nowrap">
                 {displayQuote.volume !== null
                   ? displayQuote.volume.toLocaleString()
                   : "—"}
               </div>
             </div>
           </div>
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                navigate(`/stocks/${selectedExchange}/${selectedSymbol}`)
-              }
-              className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
-            >
-              <ExternalLink className="h-3.5 w-3.5 text-accentCyan" /> Full Detail &amp; DNA
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                navigate(`/trading?symbol=${selectedSymbol}&exchange=${selectedExchange}`)
-              }
-              className="inline-flex items-center gap-1 rounded-lg bg-accentBlue hover:bg-blue-600 px-3 py-2 text-xs font-semibold text-white"
-            >
-              <Briefcase className="h-3.5 w-3.5" /> Trade
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                navigate(`/ai?symbol=${selectedSymbol}&exchange=${selectedExchange}`)
-              }
-              className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
-            >
-              <BrainCircuit className="h-3.5 w-3.5 text-accentCyan" /> Forecast
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleAddWatchlist()}
-              className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
-            >
-              <Star className="h-3.5 w-3.5 text-accentAmber" /> Watchlist
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                navigate(`/forums?symbol=${selectedSymbol}&exchange=${selectedExchange}`)
-              }
-              className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
-            >
-              <MessageSquare className="h-3.5 w-3.5 text-accentBlue" /> Forum
-            </button>
-          </div>
-          {watchFeedback && (
-            <p className="text-[11px] text-accentCyan">{watchFeedback}</p>
-          )}
         </div>
       )}
 
@@ -757,11 +791,10 @@ export function MarketsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            {countdownLabel && displayQuote.market_status === "OPEN" && (
-              <span className="rounded bg-canvas border border-borderSubtle px-2.5 py-1 font-mono text-[11px] text-accentEmerald">
-                Next {interval} Candle: {countdownLabel}
-              </span>
-            )}
+            <CandleCountdown
+              interval={interval}
+              isOpen={displayQuote.market_status === "OPEN"}
+            />
             {displayQuote.market_status !== "OPEN" && (
               <button
                 type="button"

@@ -20,7 +20,7 @@ export function LiveTickerTape() {
     };
 
     load();
-    const timer = window.setInterval(load, 15000);
+    const timer = window.setInterval(load, 30000);
     return () => {
       mounted = false;
       window.clearInterval(timer);
@@ -30,7 +30,7 @@ export function LiveTickerTape() {
   if (quotes.length === 0) return null;
 
   return (
-    <div className="bg-canvas/90 border-b border-borderSubtle px-4 py-1.5 flex items-center gap-3 overflow-x-auto text-[11px] font-mono">
+    <div className="bg-canvas/90 border-b border-borderSubtle px-4 py-1.5 flex items-center gap-3 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden text-[11px] font-mono">
       <span className="shrink-0 inline-flex items-center gap-1 text-accentEmerald font-semibold">
         <Radio className="h-3 w-3 animate-pulse" />
         LIVE TAPE

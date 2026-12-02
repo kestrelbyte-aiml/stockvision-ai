@@ -65,7 +65,7 @@ class YahooFinanceProvider:
     feed_type = "DELAYED_OR_EOD"
     is_delayed = True
 
-    def __init__(self, quote_ttl_seconds: int = 1, history_ttl_seconds: int = 5) -> None:
+    def __init__(self, quote_ttl_seconds: int = 1, history_ttl_seconds: int = 45) -> None:
         self._quote_ttl = quote_ttl_seconds
         self._history_ttl = history_ttl_seconds
         self._fundamentals_ttl = 600
@@ -76,20 +76,35 @@ class YahooFinanceProvider:
             str, Tuple[float, FundamentalProfile, List[FinancialPeriodRow], Optional[EarningsEventItem]]
         ] = {}
         self._fx_cache: Dict[str, Tuple[float, float]] = {}
+        self._tape_cache: Optional[Tuple[float, List[MarketQuoteResponse]]] = None
         self._crumb_cache: Optional[Tuple[float, str, Dict[str, str]]] = None
         self._ssl_context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self._loop_clients: Dict[int, httpx.AsyncClient] = {}
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        """Return a persistent pooled AsyncClient bound to the current running event loop."""
+        loop_id = id(asyncio.get_running_loop())
+        client = self._loop_clients.get(loop_id)
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(
+                verify=self._ssl_context,
+                headers=YAHOO_HEADERS,
+                timeout=httpx.Timeout(12.0, connect=6.0),
+                limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
+                follow_redirects=True,
+            )
+            self._loop_clients[loop_id] = client
+        return client
 
     async def _fetch_chart_payload(
         self, provider_symbol: str, interval: str, period: str
     ) -> dict[str, Any]:
         url = YAHOO_CHART_URL.format(symbol=provider_symbol)
         try:
-            async with httpx.AsyncClient(
-                verify=self._ssl_context, headers=YAHOO_HEADERS, timeout=12.0
-            ) as client:
-                response = await client.get(
-                    url, params={"interval": interval, "range": period}
-                )
+            client = self._get_http_client()
+            response = await client.get(
+                url, params={"interval": interval, "range": period}
+            )
         except Exception as exc:
             raise MarketDataUnavailableError(
                 f"Failed to contact {self.source_name} for {provider_symbol}: {exc}"
@@ -178,24 +193,29 @@ class YahooFinanceProvider:
         pair = meta.provider_symbol  # e.g. BTC-USD
         now_mono = time.monotonic()
         try:
-            async with httpx.AsyncClient(
-                verify=self._ssl_context,
-                headers={"User-Agent": "STOCKVISION-AI/2.0", "Accept": "application/json"},
+            client = self._get_http_client()
+            cb_headers = {"User-Agent": "STOCKVISION-AI/2.0", "Accept": "application/json"}
+            ticker_task = client.get(
+                COINBASE_BASE_URL.format(pair=pair) + "/ticker",
+                headers=cb_headers,
                 timeout=6.0,
-            ) as client:
-                ticker_task = client.get(COINBASE_BASE_URL.format(pair=pair) + "/ticker")
-                stats_cached = self._coinbase_stats_cache.get(pair)
-                if stats_cached and (now_mono - stats_cached[0]) < 15.0:
-                    t_resp = await ticker_task
-                    stats_data = stats_cached[1]
-                else:
-                    t_resp, s_resp = await asyncio.gather(
-                        ticker_task,
-                        client.get(COINBASE_BASE_URL.format(pair=pair) + "/stats"),
-                    )
-                    stats_data = s_resp.json() if s_resp.status_code == 200 else {}
-                    if stats_data:
-                        self._coinbase_stats_cache[pair] = (now_mono, stats_data)
+            )
+            stats_cached = self._coinbase_stats_cache.get(pair)
+            if stats_cached and (now_mono - stats_cached[0]) < 20.0:
+                t_resp = await ticker_task
+                stats_data = stats_cached[1]
+            else:
+                t_resp, s_resp = await asyncio.gather(
+                    ticker_task,
+                    client.get(
+                        COINBASE_BASE_URL.format(pair=pair) + "/stats",
+                        headers=cb_headers,
+                        timeout=6.0,
+                    ),
+                )
+                stats_data = s_resp.json() if s_resp.status_code == 200 else {}
+                if stats_data:
+                    self._coinbase_stats_cache[pair] = (now_mono, stats_data)
 
             if t_resp.status_code != 200:
                 return None
@@ -254,15 +274,13 @@ class YahooFinanceProvider:
             return None
         meta = lookup_instrument_meta(symbol, exchange)
         try:
-            async with httpx.AsyncClient(
-                verify=self._ssl_context,
+            client = self._get_http_client()
+            resp = await client.get(
+                COINBASE_BASE_URL.format(pair=meta.provider_symbol) + "/candles",
+                params={"granularity": gran},
                 headers={"User-Agent": "STOCKVISION-AI/2.0", "Accept": "application/json"},
                 timeout=8.0,
-            ) as client:
-                resp = await client.get(
-                    COINBASE_BASE_URL.format(pair=meta.provider_symbol) + "/candles",
-                    params={"granularity": gran},
-                )
+            )
             if resp.status_code != 200:
                 return None
             rows = resp.json()
@@ -558,6 +576,10 @@ class YahooFinanceProvider:
 
     async def get_ticker_tape(self) -> List[MarketQuoteResponse]:
         """Fetch live verified quotes across Indian & US indices, equities, crypto, and forex."""
+        now_mono = time.monotonic()
+        if self._tape_cache and (now_mono - self._tape_cache[0]) < 10.0:
+            return self._tape_cache[1]
+
         targets = [
             ("NIFTY50", ExchangeCode.INDEX),
             ("SENSEX", ExchangeCode.INDEX),
@@ -578,7 +600,10 @@ class YahooFinanceProvider:
                 return None
 
         results = await asyncio.gather(*(_safe_fetch(s, e) for s, e in targets))
-        return [q for q in results if q is not None]
+        items = [q for q in results if q is not None]
+        if items:
+            self._tape_cache = (now_mono, items)
+        return items
 
     async def get_fx_rate(self, from_currency: str, to_currency: str) -> float:
         """Retrieve verified spot FX conversion rate (e.g. USD -> INR)."""

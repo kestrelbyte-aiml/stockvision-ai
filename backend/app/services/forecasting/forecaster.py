@@ -89,33 +89,31 @@ async def generate_forecast_comparison(
         ]
     )
 
-    runners = []
+    results: List[ModelForecastResult] = []
     if payload.model_selection in ("ALL", "RANDOM_FOREST"):
-        runners.append(
-            asyncio.to_thread(
+        results.append(
+            await asyncio.to_thread(
                 train_and_forecast_random_forest, raw_df, payload.horizon_days
             )
         )
     if payload.model_selection in ("ALL", "XGBOOST"):
-        runners.append(
-            asyncio.to_thread(
+        results.append(
+            await asyncio.to_thread(
                 train_and_forecast_xgboost, raw_df, payload.horizon_days
             )
         )
     if payload.model_selection in ("ALL", "ARIMA"):
-        runners.append(
-            asyncio.to_thread(
+        results.append(
+            await asyncio.to_thread(
                 train_and_forecast_arima, raw_df, payload.horizon_days
             )
         )
     if payload.model_selection in ("ALL", "LSTM"):
-        runners.append(
-            asyncio.to_thread(
+        results.append(
+            await asyncio.to_thread(
                 train_and_forecast_lstm, raw_df, payload.horizon_days
             )
         )
-
-    results: List[ModelForecastResult] = list(await asyncio.gather(*runners))
 
     last_bar = hist.candles[-1]
     now_utc = datetime.now(timezone.utc)

@@ -21,9 +21,11 @@ export function useQuoteStream(symbol: string, exchange: ExchangeCode) {
   const [tickCount, setTickCount] = useState<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
   const lastWsFrameRef = useRef<number>(0);
+  const lastSignatureRef = useRef<string>("");
 
   useEffect(() => {
     setTickCount(0);
+    lastSignatureRef.current = "";
     const token = localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
     if (!token || !symbol) {
       return;
@@ -33,6 +35,17 @@ export function useQuoteStream(symbol: string, exchange: ExchangeCode) {
     let reconnectTimer: number | undefined;
     let heartbeatTimer: number | undefined;
     let restFallbackTimer: number | undefined;
+
+    const applyIncomingQuote = (q: MarketQuote) => {
+      const sig = `${q.symbol}|${q.exchange}|${q.last_price}|${q.as_of_utc}`;
+      if (sig === lastSignatureRef.current) {
+        return; // Avoid redundant React renders when market is closed/unchanged
+      }
+      lastSignatureRef.current = sig;
+      setLiveQuote(q);
+      setLastTickAt(Date.now());
+      setTickCount((c) => c + 1);
+    };
 
     const connect = () => {
       if (cancelled) return;
@@ -61,9 +74,7 @@ export function useQuoteStream(symbol: string, exchange: ExchangeCode) {
           const msg = JSON.parse(event.data);
           if (msg.type === "quote" && msg.data) {
             lastWsFrameRef.current = Date.now();
-            setLiveQuote(msg.data as MarketQuote);
-            setLastTickAt(Date.now());
-            setTickCount((c) => c + 1);
+            applyIncomingQuote(msg.data as MarketQuote);
             setFeedNotice(null);
           } else if (msg.type === "feed_unavailable") {
             setFeedNotice(msg.detail || "Market quote feed unavailable.");
@@ -86,22 +97,19 @@ export function useQuoteStream(symbol: string, exchange: ExchangeCode) {
 
     connect();
 
-    // Clean REST live fallback if WS is stalled > 4s (e.g., proxy or cold wake)
+    // Clean REST live fallback if WS is stalled > 4.5s (e.g., proxy or cold wake)
     restFallbackTimer = window.setInterval(() => {
       if (cancelled) return;
-      if (Date.now() - lastWsFrameRef.current > 4000) {
+      if (Date.now() - lastWsFrameRef.current > 4500) {
         fetchMarketQuote(symbol, exchange)
           .then((q) => {
-            if (cancelled) return;
-            setLiveQuote(q);
-            setLastTickAt(Date.now());
-            setTickCount((c) => c + 1);
+            if (!cancelled) applyIncomingQuote(q);
           })
           .catch(() => {
-            // Keep existing quote without masking error
+            // Preserve last verified quote
           });
       }
-    }, 2000);
+    }, 2500);
 
     return () => {
       cancelled = true;

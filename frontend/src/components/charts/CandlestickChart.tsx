@@ -1,4 +1,10 @@
-import { useEffect, useImperativeHandle, useRef, forwardRef } from "react";
+import {
+  forwardRef,
+  memo,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+} from "react";
 import {
   ColorType,
   CrosshairMode,
@@ -108,38 +114,43 @@ function toHeikinAshi(candles: CandleBar[]): CandleBar[] {
   return res;
 }
 
-export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartProps>(
-  function CandlestickChart(
-    {
-      candles,
-      indicators,
-      activeIndicators,
-      chartType = "CANDLESTICK",
-      interval = "1d",
-      liveQuote,
-      comparisonSeries = [],
-      trendlinePoints = null,
-      drawingMode = false,
-      onSelectTrendPoint,
-    },
-    ref
-  ) {
-    const { theme } = useTheme();
-    const isLight = theme === "light";
+const EMPTY_COMPARISON: ComparisonOverlay[] = [];
 
-    const mainContainerRef = useRef<HTMLDivElement | null>(null);
-    const rsiContainerRef = useRef<HTMLDivElement | null>(null);
-    const macdContainerRef = useRef<HTMLDivElement | null>(null);
-    const chartInstanceRef = useRef<IChartApi | null>(null);
-    const primarySeriesRef = useRef<
-      | ISeriesApi<"Candlestick">
-      | ISeriesApi<"Bar">
-      | ISeriesApi<"Line">
-      | ISeriesApi<"Area">
-      | null
-    >(null);
-    const lastCandleRef = useRef<CandleBar | null>(null);
-    const lastHaRef = useRef<{ open: number; close: number } | null>(null);
+export const CandlestickChart = memo(
+  forwardRef<ChartStudioHandle, CandlestickChartProps>(
+    function CandlestickChart(
+      {
+        candles,
+        indicators,
+        activeIndicators,
+        chartType = "CANDLESTICK",
+        interval = "1d",
+        liveQuote,
+        comparisonSeries = EMPTY_COMPARISON,
+        trendlinePoints = null,
+        drawingMode = false,
+        onSelectTrendPoint,
+      },
+      ref
+    ) {
+      const { theme } = useTheme();
+      const isLight = theme === "light";
+
+      const mainContainerRef = useRef<HTMLDivElement | null>(null);
+      const rsiContainerRef = useRef<HTMLDivElement | null>(null);
+      const macdContainerRef = useRef<HTMLDivElement | null>(null);
+      const chartInstanceRef = useRef<IChartApi | null>(null);
+      const primarySeriesRef = useRef<
+        | ISeriesApi<"Candlestick">
+        | ISeriesApi<"Bar">
+        | ISeriesApi<"Line">
+        | ISeriesApi<"Area">
+        | null
+      >(null);
+      const lastCandleRef = useRef<CandleBar | null>(null);
+      const lastHaRef = useRef<{ open: number; close: number } | null>(null);
+      const trendClickRef = useRef(onSelectTrendPoint);
+      trendClickRef.current = onSelectTrendPoint;
 
     useImperativeHandle(ref, () => ({
       exportPng: (filename = "stockvision_chart.png") => {
@@ -502,12 +513,12 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
         }
       }
 
-      if (drawingMode && onSelectTrendPoint) {
+      if (drawingMode) {
         chart.subscribeClick((param) => {
-          if (!param.time || !param.point) return;
+          if (!param.time || !param.point || !trendClickRef.current) return;
           const price = primarySeries.coordinateToPrice(param.point.y);
           if (price !== null && Number.isFinite(price)) {
-            onSelectTrendPoint({
+            trendClickRef.current({
               time: Number(param.time),
               price: Number(price.toFixed(4)),
             });
@@ -539,7 +550,6 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
       comparisonSeries,
       trendlinePoints,
       drawingMode,
-      onSelectTrendPoint,
     ]);
 
     // Real-time TradingView-style tick update & new candle rollover across all chart styles
@@ -810,4 +820,4 @@ export const CandlestickChart = forwardRef<ChartStudioHandle, CandlestickChartPr
       </div>
     );
   }
-);
+));

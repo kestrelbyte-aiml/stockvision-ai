@@ -65,7 +65,7 @@ export const AUTH_UNAUTHORIZED_EVENT = "stockvision:unauthorized";
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 30000,
+  timeout: 60000,
 });
 
 apiClient.interceptors.request.use((config) => {
