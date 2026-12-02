@@ -9,12 +9,17 @@ from fastapi.responses import JSONResponse
 
 from app.api.v1.accounts import router as accounts_router
 from app.api.v1.ai import router as ai_router
+from app.api.v1.alerts import router as alerts_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.broker import router as broker_router
+from app.api.v1.charts import router as charts_router
 from app.api.v1.forums import router as forums_router
 from app.api.v1.health import router as health_router
+from app.api.v1.journal import router as journal_router
 from app.api.v1.markets import router as markets_router
 from app.api.v1.news import router as news_router
+from app.api.v1.portfolios import router as portfolios_router
+from app.api.v1.quant import router as quant_router
 from app.api.v1.risk import router as risk_router
 from app.api.v1.screener import router as screener_router
 from app.api.v1.trading import router as trading_router
@@ -85,6 +90,11 @@ app.include_router(risk_router, prefix="/api/v1")
 app.include_router(ai_router, prefix="/api/v1")
 app.include_router(broker_router, prefix="/api/v1")
 app.include_router(forums_router, prefix="/api/v1")
+app.include_router(quant_router, prefix="/api/v1")
+app.include_router(alerts_router, prefix="/api/v1")
+app.include_router(journal_router, prefix="/api/v1")
+app.include_router(portfolios_router, prefix="/api/v1")
+app.include_router(charts_router, prefix="/api/v1")
 app.include_router(quotes_ws_router)
 
 

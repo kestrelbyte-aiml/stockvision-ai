@@ -16,15 +16,34 @@ import type {
 import type {
   ForecastComparisonResponse,
   ModelSelection,
+  PredictionAccountabilityResponse,
   SavedForecastRunSummary,
 } from "../types/forecasting";
 import type { ForumCategory, ForumPost } from "../types/forums";
 import type {
+  AdvancedDashboardData,
   ExchangeCode,
   HistoricalMarketData,
   InstrumentSearchResult,
   MarketQuote,
+  StockComparisonResponse,
+  StockDetailResponse,
+  StockDnaResponse,
 } from "../types/markets";
+import type {
+  AssistantQueryResponse,
+  BacktestResponse,
+  MarketTwinResponse,
+  MonteCarloResponse,
+  NotificationItem,
+  PortfolioGroupItem,
+  PortfolioOptimizationResponse,
+  PriceAlertItem,
+  ReplaySessionResponse,
+  RiskAnalysisResponse,
+  SavedChartLayoutItem,
+  TradingJournalResponse,
+} from "../types/quant";
 import type {
   ScreenerResponse,
   SentimentSummary,
@@ -427,4 +446,329 @@ export async function toggleForumLike(postId: string): Promise<ForumPost> {
 
 export async function deleteForumPost(postId: string): Promise<void> {
   await apiClient.delete(`/forums/posts/${postId}`);
+}
+
+export async function fetchAdvancedDashboard(
+  refresh = false
+): Promise<AdvancedDashboardData> {
+  const { data } = await apiClient.get<AdvancedDashboardData>(
+    "/markets/dashboard",
+    { params: { refresh } }
+  );
+  return data;
+}
+
+export async function compareStocks(
+  symbols: string,
+  period = "6mo"
+): Promise<StockComparisonResponse> {
+  const { data } = await apiClient.get<StockComparisonResponse>(
+    "/markets/compare",
+    { params: { symbols, period } }
+  );
+  return data;
+}
+
+export async function fetchStockDetail(
+  exchange: ExchangeCode,
+  symbol: string,
+  interval = "1d",
+  period = "6mo"
+): Promise<StockDetailResponse> {
+  const { data } = await apiClient.get<StockDetailResponse>(
+    `/markets/stocks/${exchange}/${encodeURIComponent(symbol)}/detail`,
+    { params: { interval, period } }
+  );
+  return data;
+}
+
+export async function fetchScreenerAdvanced(params: Record<string, unknown>) {
+  const { data } = await apiClient.get<ScreenerResponse>("/screener", { params });
+  return data;
+}
+
+export async function fetchForecastAccountability(
+  symbol?: string,
+  evaluateNow = true
+): Promise<PredictionAccountabilityResponse> {
+  const { data } = await apiClient.get<PredictionAccountabilityResponse>(
+    "/ai/accountability",
+    { params: { symbol, evaluate_now: evaluateNow } }
+  );
+  return data;
+}
+
+export async function triggerEvaluateForecasts(): Promise<{ evaluated_count: number }> {
+  const { data } = await apiClient.post<{ evaluated_count: number }>("/ai/evaluate");
+  return data;
+}
+
+export async function fetchStockDna(
+  exchange: ExchangeCode,
+  symbol: string
+): Promise<StockDnaResponse> {
+  const { data } = await apiClient.get<StockDnaResponse>(
+    `/ai/dna/${exchange}/${encodeURIComponent(symbol)}`
+  );
+  return data;
+}
+
+export async function runRiskAnalyzer(payload: {
+  portfolio_id?: string;
+  holdings?: { symbol: string; exchange: ExchangeCode; value: number }[];
+  benchmark_symbol?: string;
+}): Promise<RiskAnalysisResponse> {
+  const { data } = await apiClient.post<RiskAnalysisResponse>(
+    "/quant/risk-analyze",
+    payload
+  );
+  return data;
+}
+
+export async function runMonteCarlo(payload: {
+  symbol: string;
+  exchange: ExchangeCode;
+  initial_capital: number;
+  horizon_days: number;
+  num_simulations: number;
+}): Promise<MonteCarloResponse> {
+  const { data } = await apiClient.post<MonteCarloResponse>(
+    "/quant/monte-carlo",
+    payload
+  );
+  return data;
+}
+
+export async function optimizePortfolio(payload: {
+  assets: { symbol: string; exchange: ExchangeCode }[];
+  risk_free_rate_pct?: number;
+}): Promise<PortfolioOptimizationResponse> {
+  const { data } = await apiClient.post<PortfolioOptimizationResponse>(
+    "/quant/optimize",
+    payload
+  );
+  return data;
+}
+
+export async function runBacktest(payload: {
+  symbol: string;
+  exchange: ExchangeCode;
+  strategy: string;
+  period: string;
+  initial_capital: number;
+  commission_bps: number;
+  fast_window?: number;
+  slow_window?: number;
+}): Promise<BacktestResponse> {
+  const { data } = await apiClient.post<BacktestResponse>(
+    "/quant/backtest",
+    payload
+  );
+  return data;
+}
+
+export async function runMarketTwin(payload: {
+  scenario: string;
+  portfolio_id?: string;
+  holdings?: { symbol: string; exchange: ExchangeCode; value: number }[];
+  custom_market_shock_pct?: number;
+  custom_usd_inr_shock_pct?: number;
+  custom_rate_shock_bps?: number;
+}): Promise<MarketTwinResponse> {
+  const { data } = await apiClient.post<MarketTwinResponse>(
+    "/quant/market-twin",
+    payload
+  );
+  return data;
+}
+
+export async function fetchMarketReplay(
+  exchange: ExchangeCode,
+  symbol: string,
+  period = "6mo"
+): Promise<ReplaySessionResponse> {
+  const { data } = await apiClient.get<ReplaySessionResponse>(
+    `/quant/replay/${exchange}/${encodeURIComponent(symbol)}`,
+    { params: { period } }
+  );
+  return data;
+}
+
+export async function queryResearchAssistant(payload: {
+  question: string;
+  symbol?: string;
+  exchange?: ExchangeCode;
+}): Promise<AssistantQueryResponse> {
+  const { data } = await apiClient.post<AssistantQueryResponse>(
+    "/quant/assistant",
+    payload
+  );
+  return data;
+}
+
+export async function fetchAlerts(): Promise<PriceAlertItem[]> {
+  const { data } = await apiClient.get<PriceAlertItem[]>("/alerts");
+  return data;
+}
+
+export async function createAlert(payload: {
+  symbol: string;
+  exchange: ExchangeCode;
+  condition_type: string;
+  threshold_value: number;
+  note?: string;
+}): Promise<PriceAlertItem> {
+  const { data } = await apiClient.post<PriceAlertItem>("/alerts", payload);
+  return data;
+}
+
+export async function toggleAlert(alertId: string): Promise<{ id: string; is_active: boolean }> {
+  const { data } = await apiClient.patch<{ id: string; is_active: boolean }>(
+    `/alerts/${alertId}/toggle`
+  );
+  return data;
+}
+
+export async function deleteAlert(alertId: string): Promise<void> {
+  await apiClient.delete(`/alerts/${alertId}`);
+}
+
+export async function evaluateAlertsNow(): Promise<{
+  checked: number;
+  triggered_count: number;
+  triggered: { alert_id: string; symbol: string; message: string }[];
+}> {
+  const { data } = await apiClient.post("/alerts/evaluate");
+  return data;
+}
+
+export async function fetchNotifications(): Promise<{
+  unread_count: number;
+  items: NotificationItem[];
+}> {
+  const { data } = await apiClient.get("/notifications");
+  return data;
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+  await apiClient.post("/notifications/read-all");
+}
+
+export async function fetchPortfolios(): Promise<PortfolioGroupItem[]> {
+  const { data } = await apiClient.get<PortfolioGroupItem[]>("/portfolios");
+  return data;
+}
+
+export async function createPortfolio(payload: {
+  name: string;
+  description?: string;
+  benchmark_symbol: string;
+  currency: string;
+}): Promise<{ id: string }> {
+  const { data } = await apiClient.post<{ id: string }>("/portfolios", payload);
+  return data;
+}
+
+export async function addPortfolioHolding(
+  portfolioId: string,
+  payload: {
+    symbol: string;
+    exchange: ExchangeCode;
+    quantity: number;
+    avg_price: number;
+    notes?: string;
+  }
+): Promise<void> {
+  await apiClient.post(`/portfolios/${portfolioId}/holdings`, payload);
+}
+
+export async function deletePortfolioHolding(
+  portfolioId: string,
+  holdingId: string
+): Promise<void> {
+  await apiClient.delete(`/portfolios/${portfolioId}/holdings/${holdingId}`);
+}
+
+export async function deletePortfolio(portfolioId: string): Promise<void> {
+  await apiClient.delete(`/portfolios/${portfolioId}`);
+}
+
+export async function downloadPortfolioCsv(portfolioId: string, name: string): Promise<void> {
+  const { data } = await apiClient.get(`/portfolios/${portfolioId}/export/csv`, {
+    responseType: "blob",
+  });
+  const url = URL.createObjectURL(new Blob([data]));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `portfolio_${name.replace(/\s+/g, "_")}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function fetchJournal(): Promise<TradingJournalResponse> {
+  const { data } = await apiClient.get<TradingJournalResponse>("/journal");
+  return data;
+}
+
+export async function createJournalEntry(payload: {
+  symbol: string;
+  exchange: ExchangeCode;
+  side: "BUY" | "SELL";
+  quantity: number;
+  entry_price: number;
+  exit_price?: number;
+  strategy_tag?: string;
+  emotion_tag?: string;
+  setup_notes?: string;
+  lessons_learned?: string;
+}): Promise<void> {
+  await apiClient.post("/journal", payload);
+}
+
+export async function syncOrdersToJournal(): Promise<{ imported: number }> {
+  const { data } = await apiClient.post<{ imported: number }>(
+    "/journal/sync-filled-orders"
+  );
+  return data;
+}
+
+export async function deleteJournalEntry(entryId: string): Promise<void> {
+  await apiClient.delete(`/journal/${entryId}`);
+}
+
+export async function downloadJournalCsv(): Promise<void> {
+  const { data } = await apiClient.get("/journal/export/csv", {
+    responseType: "blob",
+  });
+  const url = URL.createObjectURL(new Blob([data]));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "stockvision_trading_journal.csv";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export async function fetchChartLayouts(): Promise<SavedChartLayoutItem[]> {
+  const { data } = await apiClient.get<SavedChartLayoutItem[]>("/charts/layouts");
+  return data;
+}
+
+export async function saveChartLayout(payload: {
+  name: string;
+  symbol: string;
+  exchange: ExchangeCode;
+  interval: string;
+  period: string;
+  chart_type: string;
+  config: Record<string, unknown>;
+}): Promise<SavedChartLayoutItem> {
+  const { data } = await apiClient.post<SavedChartLayoutItem>(
+    "/charts/layouts",
+    payload
+  );
+  return data;
+}
+
+export async function deleteChartLayout(layoutId: string): Promise<void> {
+  await apiClient.delete(`/charts/layouts/${layoutId}`);
 }

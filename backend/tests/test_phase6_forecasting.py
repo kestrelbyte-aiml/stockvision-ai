@@ -104,10 +104,10 @@ async def test_forecast_all_three_models_and_persistence(tmp_path) -> None:
             assert res.status_code == 200
             data = res.json()
             assert data["symbol"] == "RELIANCE"
-            assert len(data["models"]) == 3
+            assert len(data["models"]) == 4
 
             model_types = {m["model_type"] for m in data["models"]}
-            assert model_types == {"RANDOM_FOREST", "XGBOOST", "LSTM"}
+            assert model_types == {"RANDOM_FOREST", "XGBOOST", "ARIMA", "LSTM"}
 
             for model_res in data["models"]:
                 assert len(model_res["predictions"]) == 5
@@ -124,7 +124,7 @@ async def test_forecast_all_three_models_and_persistence(tmp_path) -> None:
             "/api/v1/ai/history?symbol=RELIANCE&exchange=NSE", headers=headers
         )
         assert hist_res.status_code == 200
-        assert len(hist_res.json()) == 3
+        assert len(hist_res.json()) == 4
 
         # Verify 503 when upstream market data is unavailable
         with patch(

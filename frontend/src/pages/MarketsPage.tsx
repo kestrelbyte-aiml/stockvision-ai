@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import {
   AlertTriangle,
+  BookmarkCheck,
   BrainCircuit,
   Briefcase,
+  Camera,
+  ExternalLink,
   Globe,
   MessageSquare,
+  PenTool,
   Radio,
   RefreshCw,
   Search,
@@ -17,13 +21,19 @@ import {
 import {
   CandlestickChart,
   type ActiveIndicators,
+  type ChartSeriesStyle,
+  type ChartStudioHandle,
+  type TrendlineAnchor,
 } from "../components/charts/CandlestickChart";
+import { useToast } from "../context/ToastContext";
 import { useQuoteStream } from "../hooks/useQuoteStream";
 import {
   addWatchlistItem,
+  fetchChartLayouts,
   fetchMarketHistory,
   fetchMarketQuote,
   fetchWatchlists,
+  saveChartLayout,
   searchMarketInstruments,
 } from "../services/api";
 import type {
@@ -32,33 +42,38 @@ import type {
   InstrumentSearchResult,
   MarketQuote,
 } from "../types/markets";
+import type { SavedChartLayoutItem } from "../types/quant";
 import { formatMoney } from "../utils/format";
 
 const QUICK_TICKERS: { symbol: string; exchange: ExchangeCode; label: string }[] = [
+  { symbol: "NIFTY50", exchange: "INDEX", label: "NIFTY 50" },
+  { symbol: "SENSEX", exchange: "INDEX", label: "SENSEX" },
   { symbol: "RELIANCE", exchange: "NSE", label: "RELIANCE (NSE)" },
   { symbol: "TCS", exchange: "NSE", label: "TCS (NSE)" },
-  { symbol: "HDFCBANK", exchange: "NSE", label: "HDFCBANK (NSE)" },
   { symbol: "AAPL", exchange: "NASDAQ", label: "AAPL (US)" },
   { symbol: "NVDA", exchange: "NASDAQ", label: "NVDA (US)" },
+  { symbol: "BTCUSD", exchange: "CRYPTO", label: "BTC/USD" },
   { symbol: "USDINR", exchange: "FOREX", label: "USD/INR (FX)" },
-  { symbol: "EURUSD", exchange: "FOREX", label: "EUR/USD (FX)" },
-  { symbol: "GBPUSD", exchange: "FOREX", label: "GBP/USD (FX)" },
 ];
 
 const INTERVAL_OPTIONS = [
-  { value: "1m", label: "1m (Live)", defaultPeriod: "1d" },
+  { value: "1m", label: "1m", defaultPeriod: "1d" },
   { value: "5m", label: "5m", defaultPeriod: "5d" },
   { value: "15m", label: "15m", defaultPeriod: "5d" },
   { value: "1h", label: "1H", defaultPeriod: "1mo" },
   { value: "1d", label: "1D", defaultPeriod: "6mo" },
   { value: "1wk", label: "1W", defaultPeriod: "2y" },
+  { value: "1mo", label: "1M", defaultPeriod: "5y" },
 ];
 
-const PERIOD_OPTIONS = ["1d", "5d", "1mo", "3mo", "6mo", "1y", "2y"];
+const PERIOD_OPTIONS = ["1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y"];
 
 export function MarketsPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { notify } = useToast();
+  const chartStudioRef = useRef<ChartStudioHandle | null>(null);
+
   const initialSymbol = searchParams.get("symbol")?.toUpperCase() || "RELIANCE";
   const initialExchange = (searchParams.get("exchange")?.toUpperCase() ||
     "NSE") as ExchangeCode;
@@ -69,6 +84,7 @@ export function MarketsPage() {
   const [watchFeedback, setWatchFeedback] = useState<string | null>(null);
   const [interval, setInterval] = useState<string>("1d");
   const [period, setPeriod] = useState<string>("6mo");
+  const [chartType, setChartType] = useState<ChartSeriesStyle>("CANDLESTICK");
 
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchExchange, setSearchExchange] = useState<ExchangeCode | "ALL">("ALL");
@@ -80,14 +96,25 @@ export function MarketsPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [layouts, setLayouts] = useState<SavedChartLayoutItem[]>([]);
+  const [layoutName, setLayoutName] = useState<string>("");
+
+  const [drawingMode, setDrawingMode] = useState<boolean>(false);
+  const [pendingPoint, setPendingPoint] = useState<TrendlineAnchor | null>(null);
+  const [trendline, setTrendline] = useState<[TrendlineAnchor, TrendlineAnchor] | null>(null);
+
   const [activeIndicators, setActiveIndicators] = useState<ActiveIndicators>({
     sma20: true,
     sma50: true,
     ema12: false,
+    ema26: false,
     bollinger: false,
     vwap: false,
     rsi14: true,
     macd: false,
+    fibonacci: false,
+    supportResistance: false,
+    maCrossovers: false,
   });
 
   const { liveQuote, streamStatus, feedNotice } = useQuoteStream(
@@ -106,6 +133,10 @@ export function MarketsPage() {
     return quote;
   }, [liveQuote, quote, selectedSymbol, selectedExchange]);
 
+  useEffect(() => {
+    fetchChartLayouts().then(setLayouts).catch(() => setLayouts([]));
+  }, []);
+
   const loadMarketData = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -122,15 +153,10 @@ export function MarketsPage() {
       setQuote(quoteRes);
       setHistory(histRes);
     } catch (err) {
-      if (axios.isAxiosError(err)) {
-        const detail = err.response?.data?.detail;
-        setError(
-          typeof detail === "string"
-            ? detail
-            : "Market data provider is currently unavailable."
-        );
+      if (axios.isAxiosError(err) && typeof err.response?.data?.detail === "string") {
+        setError(err.response.data.detail);
       } else {
-        setError("Failed to fetch verified market data.");
+        setError("Failed to fetch verified market data from backend.");
       }
       setQuote(null);
       setHistory(null);
@@ -140,95 +166,172 @@ export function MarketsPage() {
   }, [selectedSymbol, selectedExchange, interval, period]);
 
   useEffect(() => {
-    const paramSym = searchParams.get("symbol")?.toUpperCase();
-    const paramEx = searchParams.get("exchange")?.toUpperCase() as
-      | ExchangeCode
-      | undefined;
-    if (paramSym) setSelectedSymbol(paramSym);
-    if (paramEx && ["NSE", "BSE", "NASDAQ", "NYSE", "FOREX"].includes(paramEx)) {
-      setSelectedExchange(paramEx);
-    }
-  }, [searchParams]);
-
-  const handleQuickWatch = async () => {
-    setWatchFeedback(null);
-    try {
-      const lists = await fetchWatchlists(false);
-      if (lists.length > 0) {
-        await addWatchlistItem(lists[0].id, selectedSymbol, selectedExchange);
-        setWatchFeedback(`Added ${selectedSymbol} to ${lists[0].name}`);
-      }
-    } catch (err) {
-      if (axios.isAxiosError(err) && typeof err.response?.data?.detail === "string") {
-        setWatchFeedback(err.response.data.detail);
-      } else {
-        setWatchFeedback("Could not update watchlist.");
-      }
-    }
-  };
-
-  useEffect(() => {
     void loadMarketData();
   }, [loadMarketData]);
 
   useEffect(() => {
+    let active = true;
     const timer = window.setTimeout(() => {
       searchMarketInstruments(
         searchQuery,
         searchExchange === "ALL" ? undefined : searchExchange
       )
-        .then(setSearchResults)
-        .catch(() => setSearchResults([]));
+        .then((items) => {
+          if (active) setSearchResults(items);
+        })
+        .catch(() => {
+          if (active) setSearchResults([]);
+        });
     }, 200);
-    return () => window.clearTimeout(timer);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [searchQuery, searchExchange]);
+
+  const handleSelectInstrument = (symbol: string, exchange: ExchangeCode) => {
+    setSelectedSymbol(symbol);
+    setSelectedExchange(exchange);
+    setTrendline(null);
+    setShowDropdown(false);
+  };
+
+  const handleIntervalChange = (newInterval: string) => {
+    const opt = INTERVAL_OPTIONS.find((item) => item.value === newInterval);
+    setInterval(newInterval);
+    if (opt) setPeriod(opt.defaultPeriod);
+  };
 
   const toggleIndicator = (key: keyof ActiveIndicators) => {
     setActiveIndicators((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const handleTrendPointClick = useCallback(
+    (pt: TrendlineAnchor) => {
+      if (!pendingPoint) {
+        setPendingPoint(pt);
+        notify("First trendline point set. Click second bar to complete line.", "info");
+      } else {
+        setTrendline([pendingPoint, pt]);
+        setPendingPoint(null);
+        setDrawingMode(false);
+        notify("Trendline drawn on Chart Studio.", "success");
+      }
+    },
+    [pendingPoint, notify]
+  );
+
+  const handleSaveLayout = async () => {
+    const name = layoutName.trim() || `${selectedSymbol} ${interval} Studio`;
+    try {
+      const saved = await saveChartLayout({
+        name,
+        symbol: selectedSymbol,
+        exchange: selectedExchange,
+        interval,
+        period,
+        chart_type: chartType,
+        config: { activeIndicators },
+      });
+      setLayouts((prev) => [saved, ...prev]);
+      setLayoutName("");
+      notify(`Chart layout "${saved.name}" saved.`, "success");
+    } catch {
+      notify("Failed to save chart layout.", "error");
+    }
+  };
+
+  const applySavedLayout = (lay: SavedChartLayoutItem) => {
+    setSelectedSymbol(lay.symbol);
+    setSelectedExchange(lay.exchange as ExchangeCode);
+    setInterval(lay.interval);
+    setPeriod(lay.period);
+    setChartType((lay.chart_type as ChartSeriesStyle) || "CANDLESTICK");
+    const savedInd = lay.config?.activeIndicators as Partial<ActiveIndicators> | undefined;
+    if (savedInd) {
+      setActiveIndicators((prev) => ({ ...prev, ...savedInd }));
+    }
+    notify(`Loaded layout "${lay.name}".`, "info");
+  };
+
+  const handleAddWatchlist = async () => {
+    setWatchFeedback(null);
+    try {
+      const lists = await fetchWatchlists();
+      if (lists.length === 0) {
+        setWatchFeedback("Create a watchlist in Screener & Watchlists first.");
+        return;
+      }
+      await addWatchlistItem(lists[0].id, selectedSymbol, selectedExchange);
+      setWatchFeedback(`Added to "${lists[0].name}".`);
+      notify(`${selectedSymbol} added to ${lists[0].name}.`, "success");
+    } catch (err) {
+      if (axios.isAxiosError(err) && typeof err.response?.data?.detail === "string") {
+        setWatchFeedback(err.response.data.detail);
+      } else {
+        setWatchFeedback("Could not add to watchlist.");
+      }
+    }
+  };
+
   const isPositive = (displayQuote?.change ?? 0) >= 0;
 
   return (
-    <div className="max-w-6xl mx-auto space-y-5">
-      {/* Search & Exchange Filter */}
+    <div className="max-w-7xl mx-auto space-y-5">
+      {/* Search Bar & Quick Multi-Market Tickers */}
       <div className="rounded-xl bg-panel border border-borderSubtle p-4 space-y-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[240px]">
-            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center">
+          <div className="flex items-center gap-2">
+            <Globe className="h-4 w-4 text-accentCyan shrink-0" />
+            <select
+              value={searchExchange}
+              onChange={(e) =>
+                setSearchExchange(e.target.value as ExchangeCode | "ALL")
+              }
+              className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-accentBlue"
+            >
+              <option value="ALL">All Markets</option>
+              <option value="INDEX">Global Indices</option>
+              <option value="NSE">NSE (India)</option>
+              <option value="BSE">BSE (India)</option>
+              <option value="NASDAQ">NASDAQ (US)</option>
+              <option value="NYSE">NYSE (US)</option>
+              <option value="CRYPTO">Crypto</option>
+              <option value="FOREX">FOREX</option>
+            </select>
+          </div>
+
+          <div className="relative flex-1">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
               value={searchQuery}
               onFocus={() => setShowDropdown(true)}
-              onBlur={() => window.setTimeout(() => setShowDropdown(false), 180)}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
                 setShowDropdown(true);
               }}
-              placeholder="Search India (RELIANCE, TCS), US (AAPL, NVDA), or Forex (USDINR, EURUSD, GBPUSD)..."
-              className="w-full rounded-lg bg-canvas border border-borderSubtle pl-9 pr-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-accentBlue"
+              placeholder="Search Indian, US, Index, Crypto, or Forex..."
+              className="w-full rounded-lg bg-canvas border border-borderSubtle pl-9 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-accentBlue"
             />
             {showDropdown && searchResults.length > 0 && (
-              <div className="absolute z-20 mt-1 w-full max-h-64 overflow-y-auto rounded-xl bg-elevated border border-borderSubtle shadow-xl divide-y divide-borderSubtle">
+              <div className="absolute left-0 right-0 mt-1.5 z-40 rounded-xl bg-elevated border border-borderSubtle shadow-xl max-h-64 overflow-y-auto">
                 {searchResults.map((item) => (
                   <button
                     key={`${item.exchange}-${item.symbol}`}
                     type="button"
-                    onMouseDown={() => {
-                      setSelectedSymbol(item.symbol);
-                      setSelectedExchange(item.exchange);
-                      setSearchQuery("");
-                      setShowDropdown(false);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left hover:bg-slate-800/80 flex items-center justify-between text-xs"
+                    onClick={() =>
+                      handleSelectInstrument(item.symbol, item.exchange)
+                    }
+                    className="w-full px-3.5 py-2.5 text-left hover:bg-panel flex items-center justify-between text-xs border-b border-borderSubtle/50 last:border-b-0"
                   >
                     <div>
-                      <span className="font-semibold text-white">
+                      <span className="font-semibold text-white font-mono">
                         {item.symbol}
                       </span>{" "}
                       <span className="text-slate-400">— {item.name}</span>
                     </div>
-                    <span className="font-mono text-[11px] rounded bg-panel px-2 py-0.5 text-accentCyan">
+                    <span className="rounded bg-canvas px-2 py-0.5 text-[10px] font-mono text-accentCyan border border-borderSubtle">
                       {item.exchange} • {item.currency}
                     </span>
                   </button>
@@ -237,99 +340,26 @@ export function MarketsPage() {
             )}
           </div>
 
-          <select
-            value={searchExchange}
-            onChange={(e) =>
-              setSearchExchange(e.target.value as ExchangeCode | "ALL")
-            }
-            className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-accentBlue"
-          >
-            <option value="ALL">All Markets (India + Global + Forex)</option>
-            <option value="NSE">NSE (India)</option>
-            <option value="BSE">BSE (India)</option>
-            <option value="NASDAQ">NASDAQ (US)</option>
-            <option value="NYSE">NYSE (US)</option>
-            <option value="FOREX">FOREX (Currencies)</option>
-          </select>
-
-          <button
-            type="button"
-            onClick={() =>
-              navigate(
-                `/forums?symbol=${encodeURIComponent(selectedSymbol)}&exchange=${selectedExchange}`
-              )
-            }
-            className="inline-flex items-center gap-1.5 rounded-lg bg-panel hover:bg-elevated border border-borderSubtle px-3 py-2 text-xs font-medium text-slate-200 transition"
-          >
-            <MessageSquare className="h-3.5 w-3.5 text-accentBlue" />
-            Forum
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              navigate(
-                `/ai?symbol=${encodeURIComponent(selectedSymbol)}&exchange=${selectedExchange}`
-              )
-            }
-            className="inline-flex items-center gap-1.5 rounded-lg bg-accentCyan/15 hover:bg-accentCyan/25 border border-accentCyan/30 px-3 py-2 text-xs font-medium text-cyan-200 transition"
-          >
-            <BrainCircuit className="h-3.5 w-3.5 text-accentCyan" />
-            Forecast AI
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              navigate(
-                `/trading?symbol=${encodeURIComponent(selectedSymbol)}&exchange=${selectedExchange}`
-              )
-            }
-            className="inline-flex items-center gap-1.5 rounded-lg bg-accentEmerald/15 hover:bg-accentEmerald/25 border border-accentEmerald/30 px-3 py-2 text-xs font-medium text-emerald-200 transition"
-          >
-            <Briefcase className="h-3.5 w-3.5 text-accentEmerald" />
-            Trade in Demo
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleQuickWatch()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-accentAmber/15 hover:bg-accentAmber/25 border border-accentAmber/30 px-3 py-2 text-xs font-medium text-amber-200 transition"
-          >
-            <Star className="h-3.5 w-3.5 text-accentAmber" />
-            Watch
-          </button>
-
           <button
             type="button"
             onClick={() => void loadMarketData()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-elevated hover:bg-slate-800 border border-borderSubtle px-3 py-2 text-xs font-medium text-slate-200 transition disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3.5 py-2 text-xs font-medium text-slate-200 transition"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
           </button>
         </div>
-        {watchFeedback && (
-          <p className="text-[11px] font-mono text-amber-200">{watchFeedback}</p>
-        )}
 
-        {/* Quick Market Chips */}
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] text-slate-400 inline-flex items-center gap-1">
-            <Globe className="h-3.5 w-3.5" /> Quick Select:
-          </span>
+        <div className="flex flex-wrap gap-1.5">
           {QUICK_TICKERS.map((qt) => {
             const active =
-              qt.symbol === selectedSymbol && qt.exchange === selectedExchange;
+              selectedSymbol === qt.symbol && selectedExchange === qt.exchange;
             return (
               <button
-                key={qt.label}
+                key={`${qt.exchange}-${qt.symbol}`}
                 type="button"
-                onClick={() => {
-                  setSelectedSymbol(qt.symbol);
-                  setSelectedExchange(qt.exchange);
-                }}
+                onClick={() => handleSelectInstrument(qt.symbol, qt.exchange)}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-mono transition ${
                   active
                     ? "bg-accentBlue text-white"
@@ -343,196 +373,343 @@ export function MarketsPage() {
         </div>
       </div>
 
-      {/* Quote Header & Provenance */}
+      {/* Live Quote Summary Header */}
       {displayQuote && (
-        <div className="rounded-xl bg-panel border border-borderSubtle p-5 flex flex-wrap items-center justify-between gap-4">
-          <div>
+        <div className="rounded-xl bg-panel border border-borderSubtle p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-semibold text-white">
-                {displayQuote.symbol}
-              </h2>
+              <h2 className="text-xl font-bold text-white">{displayQuote.name}</h2>
               <span className="rounded bg-elevated px-2 py-0.5 text-[11px] font-mono text-accentCyan border border-borderSubtle">
-                {displayQuote.exchange}
+                {displayQuote.provider_symbol} • {displayQuote.exchange}
               </span>
               <span
-                className={`rounded px-2 py-0.5 text-[11px] font-mono ${
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                   displayQuote.market_status === "OPEN"
-                    ? "bg-accentEmerald/15 text-accentEmerald"
-                    : "bg-slate-800 text-slate-300"
+                    ? "bg-accentEmerald/20 text-accentEmerald"
+                    : "bg-slate-700/60 text-slate-300"
                 }`}
               >
-                MARKET: {displayQuote.market_status}
+                {displayQuote.market_status}
               </span>
               <span
-                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-mono ${
-                  !displayQuote.is_delayed
-                    ? "bg-accentEmerald/15 border-accentEmerald/30 text-accentEmerald"
-                    : "bg-accentAmber/10 border-accentAmber/30 text-amber-200"
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  streamStatus === "CONNECTED"
+                    ? "bg-accentEmerald/20 text-accentEmerald"
+                    : "bg-slate-700/60 text-slate-300"
                 }`}
               >
-                {displayQuote.source} • {displayQuote.feed_type}
+                <Radio className="h-3 w-3" />
+                {streamStatus}
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-1">
-              {displayQuote.name} ({displayQuote.provider_symbol}) • As of{" "}
-              {new Date(displayQuote.as_of_utc).toLocaleString()}
-            </p>
-          </div>
 
-          <div className="text-right">
-            <div className="flex items-center justify-end gap-3">
-              <span className="text-2xl font-semibold text-white tabular-nums">
+            <div className="flex flex-wrap items-baseline gap-3 pt-1">
+              <span className="text-3xl font-bold font-mono tabular-nums text-white">
                 {formatMoney(displayQuote.last_price, displayQuote.currency)}
               </span>
               <span
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-mono tabular-nums ${
-                  isPositive
-                    ? "bg-accentEmerald/15 text-accentEmerald"
-                    : "bg-accentRose/15 text-accentRose"
+                className={`inline-flex items-center gap-1 text-sm font-mono font-semibold tabular-nums ${
+                  isPositive ? "text-accentEmerald" : "text-accentRose"
                 }`}
               >
                 {isPositive ? (
-                  <TrendingUp className="h-3.5 w-3.5" />
+                  <TrendingUp className="h-4 w-4" />
                 ) : (
-                  <TrendingDown className="h-3.5 w-3.5" />
+                  <TrendingDown className="h-4 w-4" />
                 )}
                 {isPositive ? "+" : ""}
                 {displayQuote.change.toFixed(2)} ({isPositive ? "+" : ""}
                 {displayQuote.change_percent.toFixed(2)}%)
               </span>
             </div>
+            <p className="text-[11px] text-slate-400">
+              Source: {displayQuote.source} ({displayQuote.feed_type}) • As of{" "}
+              {new Date(displayQuote.as_of_utc).toLocaleString()}
+              {feedNotice ? ` • ${feedNotice}` : ""}
+            </p>
+          </div>
 
-            <div className="mt-1.5 flex items-center justify-end gap-3 text-[11px] font-mono text-slate-400">
-              <span>
-                H:{" "}
-                {displayQuote.day_high
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
+            <div className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2">
+              <div className="text-[10px] text-slate-400">Day High</div>
+              <div className="text-slate-100 tabular-nums">
+                {displayQuote.day_high !== null
                   ? formatMoney(displayQuote.day_high, displayQuote.currency)
                   : "—"}
-              </span>
-              <span>
-                L:{" "}
-                {displayQuote.day_low
+              </div>
+            </div>
+            <div className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2">
+              <div className="text-[10px] text-slate-400">Day Low</div>
+              <div className="text-slate-100 tabular-nums">
+                {displayQuote.day_low !== null
                   ? formatMoney(displayQuote.day_low, displayQuote.currency)
                   : "—"}
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <Radio
-                  className={`h-3 w-3 ${
-                    streamStatus === "CONNECTED"
-                      ? "text-accentEmerald"
-                      : "text-accentAmber"
-                  }`}
-                />
-                WS: {streamStatus}
-              </span>
+              </div>
+            </div>
+            <div className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2">
+              <div className="text-[10px] text-slate-400">52W H / L</div>
+              <div className="text-slate-100 tabular-nums">
+                {displayQuote.fifty_two_week_high ?? "—"} /{" "}
+                {displayQuote.fifty_two_week_low ?? "—"}
+              </div>
+            </div>
+            <div className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2">
+              <div className="text-[10px] text-slate-400">Volume</div>
+              <div className="text-slate-100 tabular-nums">
+                {displayQuote.volume !== null
+                  ? displayQuote.volume.toLocaleString()
+                  : "—"}
+              </div>
             </div>
           </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                navigate(`/stocks/${selectedExchange}/${selectedSymbol}`)
+              }
+              className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
+            >
+              <ExternalLink className="h-3.5 w-3.5 text-accentCyan" /> Full Detail &amp; DNA
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                navigate(`/trading?symbol=${selectedSymbol}&exchange=${selectedExchange}`)
+              }
+              className="inline-flex items-center gap-1 rounded-lg bg-accentBlue hover:bg-blue-600 px-3 py-2 text-xs font-semibold text-white"
+            >
+              <Briefcase className="h-3.5 w-3.5" /> Trade
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                navigate(`/ai?symbol=${selectedSymbol}&exchange=${selectedExchange}`)
+              }
+              className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
+            >
+              <BrainCircuit className="h-3.5 w-3.5 text-accentCyan" /> Forecast
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleAddWatchlist()}
+              className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
+            >
+              <Star className="h-3.5 w-3.5 text-accentAmber" /> Watchlist
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                navigate(`/forums?symbol=${selectedSymbol}&exchange=${selectedExchange}`)
+              }
+              className="inline-flex items-center gap-1 rounded-lg bg-elevated hover:bg-borderSubtle border border-borderSubtle px-3 py-2 text-xs text-slate-200"
+            >
+              <MessageSquare className="h-3.5 w-3.5 text-accentBlue" /> Forum
+            </button>
+          </div>
+          {watchFeedback && (
+            <p className="text-[11px] text-accentCyan">{watchFeedback}</p>
+          )}
         </div>
       )}
 
-      {(error || feedNotice) && (
-        <div className="rounded-xl bg-accentRose/10 border border-accentRose/30 p-4 flex items-start gap-3 text-xs text-rose-200">
-          <AlertTriangle className="h-4 w-4 text-accentRose shrink-0 mt-0.5" />
+      {error && (
+        <div className="rounded-xl bg-accentRose/15 border border-accentRose/40 p-4 flex items-center gap-3 text-xs text-rose-200">
+          <AlertTriangle className="h-5 w-5 text-accentRose shrink-0" />
           <div>
-            <p className="font-semibold">
-              Verified Market Data Unavailable (No Fake Fallback Used)
-            </p>
-            <p className="text-rose-300/90 mt-1">{error || feedNotice}</p>
+            <p className="font-semibold">Verified Market Data Unavailable</p>
+            <p className="mt-0.5 text-rose-200/80">{error}</p>
           </div>
         </div>
       )}
 
-      {/* Chart Controls */}
-      <div className="rounded-xl bg-panel border border-borderSubtle p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-medium text-slate-400">
-            Interval:
-          </span>
-          {INTERVAL_OPTIONS.map((opt) => (
+      {/* Chart Studio Toolbar */}
+      <div className="rounded-xl bg-panel border border-borderSubtle p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Series Style */}
+            <div className="flex items-center gap-1 rounded-lg bg-canvas border border-borderSubtle p-0.5">
+              {(
+                [
+                  { id: "CANDLESTICK", label: "Candle" },
+                  { id: "HEIKIN_ASHI", label: "Heikin-Ashi" },
+                  { id: "OHLC", label: "OHLC" },
+                  { id: "LINE", label: "Line" },
+                  { id: "AREA", label: "Area" },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setChartType(st.id)}
+                  className={`rounded-md px-2 py-1 text-[11px] font-medium ${
+                    chartType === st.id
+                      ? "bg-accentCyan text-slate-950 font-semibold"
+                      : "text-slate-300 hover:text-white"
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Intervals */}
+            <div className="flex items-center gap-1 rounded-lg bg-canvas border border-borderSubtle p-0.5">
+              {INTERVAL_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => handleIntervalChange(opt.value)}
+                  className={`rounded-md px-2 py-1 text-[11px] font-mono ${
+                    interval === opt.value
+                      ? "bg-accentBlue text-white font-semibold"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <select
+              value={period}
+              onChange={(e) => setPeriod(e.target.value)}
+              className="rounded-lg bg-canvas border border-borderSubtle px-2.5 py-1 text-xs font-mono text-slate-200"
+            >
+              {PERIOD_OPTIONS.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              key={opt.value}
               type="button"
               onClick={() => {
-                setInterval(opt.value);
-                if (opt.value === "1m") {
-                  setPeriod("1d");
-                } else if (
-                  (opt.value === "5m" || opt.value === "15m") &&
-                  !["1d", "5d", "1mo"].includes(period)
-                ) {
-                  setPeriod(opt.defaultPeriod);
-                }
+                setPendingPoint(null);
+                setDrawingMode((v) => !v);
               }}
-              className={`rounded-md px-2.5 py-1 text-xs font-mono transition ${
-                interval === opt.value
-                  ? "bg-accentBlue text-white"
-                  : "bg-canvas text-slate-300 border border-borderSubtle hover:bg-elevated"
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium border ${
+                drawingMode
+                  ? "bg-accentAmber/20 border-accentAmber text-amber-200"
+                  : "bg-canvas border-borderSubtle text-slate-300"
               }`}
             >
-              {opt.label}
+              <PenTool className="h-3 w-3" />
+              {drawingMode ? "Click 2 Bars..." : "Draw Trendline"}
             </button>
-          ))}
-
-          <span className="text-[11px] font-medium text-slate-400 ml-2">
-            Range:
-          </span>
-          {PERIOD_OPTIONS.map((p) => (
+            {trendline && (
+              <button
+                type="button"
+                onClick={() => setTrendline(null)}
+                className="rounded-lg bg-canvas border border-borderSubtle px-2 py-1 text-[11px] text-rose-300"
+              >
+                Clear Line
+              </button>
+            )}
             <button
-              key={p}
               type="button"
-              onClick={() => setPeriod(p)}
-              className={`rounded-md px-2 py-1 text-xs font-mono transition ${
-                period === p
-                  ? "bg-accentCyan/20 text-accentCyan border border-accentCyan/40"
-                  : "bg-canvas text-slate-300 border border-borderSubtle hover:bg-elevated"
-              }`}
+              onClick={() =>
+                chartStudioRef.current?.exportPng(
+                  `${selectedSymbol}_${interval}.png`
+                )
+              }
+              className="inline-flex items-center gap-1 rounded-lg bg-canvas border border-borderSubtle px-2.5 py-1 text-[11px] text-slate-200 hover:bg-elevated"
             >
-              {p.toUpperCase()}
+              <Camera className="h-3 w-3 text-accentCyan" /> Export PNG
             </button>
-          ))}
+          </div>
         </div>
 
-        {/* Indicator Toggles */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              ["sma20", "SMA 20"],
-              ["sma50", "SMA 50"],
-              ["ema12", "EMA 12"],
-              ["bollinger", "Bollinger"],
-              ["vwap", "VWAP"],
-              ["rsi14", "RSI 14"],
-              ["macd", "MACD"],
-            ] as [keyof ActiveIndicators, string][]
-          ).map(([key, label]) => (
+        {/* Indicators + Analytical Overlays */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-borderSubtle/60">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {(
+              [
+                { key: "sma20", label: "SMA 20" },
+                { key: "sma50", label: "SMA 50" },
+                { key: "ema12", label: "EMA 12" },
+                { key: "ema26", label: "EMA 26" },
+                { key: "bollinger", label: "Bollinger" },
+                { key: "vwap", label: "VWAP" },
+                { key: "rsi14", label: "RSI (14)" },
+                { key: "macd", label: "MACD" },
+                { key: "fibonacci", label: "Fibonacci" },
+                { key: "supportResistance", label: "S & R Pivots" },
+                { key: "maCrossovers", label: "MA Crossovers" },
+              ] as const
+            ).map((ind) => (
+              <button
+                key={ind.key}
+                type="button"
+                onClick={() => toggleIndicator(ind.key)}
+                className={`rounded-md px-2 py-1 font-medium border transition ${
+                  activeIndicators[ind.key]
+                    ? "bg-accentBlue/15 border-accentBlue/40 text-accentBlue"
+                    : "bg-canvas border-borderSubtle text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {ind.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Save / Load Chart Studio Layout */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="text"
+              value={layoutName}
+              onChange={(e) => setLayoutName(e.target.value)}
+              placeholder="Layout name..."
+              className="w-32 rounded-lg bg-canvas border border-borderSubtle px-2 py-1 text-[11px] text-white"
+            />
             <button
-              key={key}
               type="button"
-              onClick={() => toggleIndicator(key)}
-              className={`rounded-md px-2.5 py-1 text-[11px] font-mono transition border ${
-                activeIndicators[key]
-                  ? "bg-accentBlue/20 text-accentBlue border-accentBlue/40"
-                  : "bg-canvas text-slate-400 border-borderSubtle hover:text-slate-200"
-              }`}
+              onClick={() => void handleSaveLayout()}
+              className="inline-flex items-center gap-1 rounded-lg bg-elevated border border-borderSubtle px-2.5 py-1 text-[11px] text-white"
             >
-              {label}
+              <BookmarkCheck className="h-3 w-3 text-accentEmerald" /> Save Layout
             </button>
-          ))}
+            {layouts.length > 0 && (
+              <select
+                defaultValue=""
+                onChange={(e) => {
+                  const found = layouts.find((l) => l.id === e.target.value);
+                  if (found) applySavedLayout(found);
+                }}
+                className="rounded-lg bg-canvas border border-borderSubtle px-2 py-1 text-[11px] text-slate-300"
+              >
+                <option value="">Load Saved ({layouts.length})...</option>
+                {layouts.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name} ({l.symbol})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Candlestick Chart */}
+      {/* Main Chart Studio View */}
       {loading && !history ? (
-        <div className="rounded-xl bg-panel border border-borderSubtle h-[410px] flex items-center justify-center text-sm text-slate-400">
-          Loading verified OHLCV candlesticks for {selectedSymbol} (
-          {selectedExchange})...
+        <div className="rounded-xl bg-panel border border-borderSubtle h-[430px] flex items-center justify-center text-xs text-slate-400">
+          Fetching verified OHLCV data and computing technical indicators...
         </div>
-      ) : history && history.candles.length > 0 ? (
+      ) : history ? (
         <CandlestickChart
+          ref={chartStudioRef}
           candles={history.candles}
           indicators={history.indicators}
           activeIndicators={activeIndicators}
+          chartType={chartType}
           liveQuote={displayQuote}
+          trendlinePoints={trendline}
+          drawingMode={drawingMode}
+          onSelectTrendPoint={handleTrendPointClick}
         />
       ) : null}
     </div>

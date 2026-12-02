@@ -13,9 +13,9 @@ import {
 import {
   addWatchlistItem,
   createWatchlist,
+  fetchScreenerAdvanced,
   fetchWatchlists,
   removeWatchlistItem,
-  runStockScreener,
   searchMarketInstruments,
 } from "../services/api";
 import type { ExchangeCode, InstrumentSearchResult } from "../types/markets";
@@ -37,6 +37,9 @@ export function ScreenerWatchlistsPage() {
   // Screener State
   const [region, setRegion] = useState<string>("ALL");
   const [exchange, setExchange] = useState<ExchangeCode | "ALL">("ALL");
+  const [sector, setSector] = useState<string>("ALL");
+  const [searchFilter, setSearchFilter] = useState<string>("");
+  const [sortBy, setSortBy] = useState<string>("abs_change");
   const [trend, setTrend] = useState<string>("ALL");
   const [rsiFilter, setRsiFilter] = useState<string>("ALL");
   const [screener, setScreener] = useState<ScreenerResponse | null>(null);
@@ -72,9 +75,12 @@ export function ScreenerWatchlistsPage() {
     if (rsiFilter === "OVERBOUGHT") minRsi = 70;
 
     try {
-      const res = await runStockScreener({
+      const res = await fetchScreenerAdvanced({
         region,
         exchange: exchange === "ALL" ? undefined : exchange,
+        sector: sector === "ALL" ? undefined : sector,
+        search: searchFilter.trim() || undefined,
+        sort_by: sortBy,
         trend,
         min_rsi: minRsi,
         max_rsi: maxRsi,
@@ -87,7 +93,7 @@ export function ScreenerWatchlistsPage() {
     } finally {
       setLoadingScreener(false);
     }
-  }, [region, exchange, trend, rsiFilter]);
+  }, [region, exchange, sector, searchFilter, sortBy, trend, rsiFilter]);
 
   useEffect(() => {
     void loadWatchlists();
@@ -348,7 +354,20 @@ export function ScreenerWatchlistsPage() {
         </div>
 
         {/* Filter Controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">
+              Search Symbol / Name
+            </label>
+            <input
+              type="text"
+              value={searchFilter}
+              onChange={(e) => setSearchFilter(e.target.value)}
+              placeholder="RELIANCE, NVDA..."
+              className="w-full rounded-lg bg-canvas border border-borderSubtle px-3 py-2 text-xs text-white"
+            />
+          </div>
+
           <div>
             <label className="block text-[11px] text-slate-400 mb-1">
               Market Region
@@ -361,28 +380,46 @@ export function ScreenerWatchlistsPage() {
               <option value="ALL">All Regions</option>
               <option value="INDIA">India (NSE / BSE)</option>
               <option value="INTERNATIONAL">International (US)</option>
+              <option value="CRYPTO">Crypto</option>
               <option value="FOREX">Forex (Global &amp; INR)</option>
             </select>
           </div>
 
           <div>
             <label className="block text-[11px] text-slate-400 mb-1">
-              Exchange
+              Exchange &amp; Sector
             </label>
-            <select
-              value={exchange}
-              onChange={(e) =>
-                setExchange(e.target.value as ExchangeCode | "ALL")
-              }
-              className="w-full rounded-lg bg-canvas border border-borderSubtle px-3 py-2 text-xs text-white"
-            >
-              <option value="ALL">All Exchanges</option>
-              <option value="NSE">NSE</option>
-              <option value="BSE">BSE</option>
-              <option value="NASDAQ">NASDAQ</option>
-              <option value="NYSE">NYSE</option>
-              <option value="FOREX">FOREX</option>
-            </select>
+            <div className="flex gap-1.5">
+              <select
+                value={exchange}
+                onChange={(e) =>
+                  setExchange(e.target.value as ExchangeCode | "ALL")
+                }
+                className="w-full rounded-lg bg-canvas border border-borderSubtle px-2 py-2 text-xs text-white"
+              >
+                <option value="ALL">All</option>
+                <option value="NSE">NSE</option>
+                <option value="BSE">BSE</option>
+                <option value="NASDAQ">NASDAQ</option>
+                <option value="NYSE">NYSE</option>
+                <option value="INDEX">INDEX</option>
+                <option value="CRYPTO">CRYPTO</option>
+                <option value="FOREX">FOREX</option>
+              </select>
+              <select
+                value={sector}
+                onChange={(e) => setSector(e.target.value)}
+                className="w-full rounded-lg bg-canvas border border-borderSubtle px-2 py-2 text-xs text-white"
+              >
+                <option value="ALL">All Sectors</option>
+                <option value="IT Services">IT Services</option>
+                <option value="Banking">Banking</option>
+                <option value="Technology">Technology</option>
+                <option value="Semiconductors">Semiconductors</option>
+                <option value="Automobiles">Automobiles</option>
+                <option value="Pharma">Pharma</option>
+              </select>
+            </div>
           </div>
 
           <div>
@@ -415,6 +452,23 @@ export function ScreenerWatchlistsPage() {
               <option value="OVERSOLD">Oversold (&le; 35)</option>
               <option value="MOMENTUM">Momentum (50 - 70)</option>
               <option value="OVERBOUGHT">Overbought (&ge; 70)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">
+              Sort By
+            </label>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className="w-full rounded-lg bg-canvas border border-borderSubtle px-3 py-2 text-xs text-white"
+            >
+              <option value="abs_change">Top Movers (%)</option>
+              <option value="change_percent">Best Return %</option>
+              <option value="volume">Highest Volume</option>
+              <option value="rsi14">RSI (High to Low)</option>
+              <option value="price">Highest Price</option>
             </select>
           </div>
         </div>
@@ -492,6 +546,13 @@ export function ScreenerWatchlistsPage() {
                       </span>
                     </td>
                     <td className="px-4 py-2.5 text-right space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/stocks/${row.exchange}/${row.symbol}`)}
+                        className="inline-flex items-center gap-1 rounded bg-canvas hover:bg-elevated border border-borderSubtle text-slate-200 px-2 py-1 text-[11px]"
+                      >
+                        Detail
+                      </button>
                       <button
                         type="button"
                         onClick={() =>

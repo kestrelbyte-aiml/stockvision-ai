@@ -2,13 +2,66 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --color-canvas: 7 11 20;
+  --color-panel: 14 21 37;
+  --color-elevated: 22 32 51;
+  --color-border: 30 41 59;
+  --text-strong: #f8fafc;
+  --text-body: #e2e8f0;
+  --text-muted: #94a3b8;
+}
+
+html.theme-light {
+  --color-canvas: 241 245 249;
+  --color-panel: 255 255 255;
+  --color-elevated: 248 250 252;
+  --color-border: 203 213 225;
+  --text-strong: #0f172a;
+  --text-body: #1e293b;
+  --text-muted: #475569;
+}
+
 @layer base {
   body {
-    background-color: #070b14;
-    color: #f1f5f9;
+    background-color: rgb(var(--color-canvas));
+    color: var(--text-body);
+    transition: background-color 150ms ease, color 150ms ease;
   }
+}
+
+html.theme-light .text-white {
+  color: #0f172a !important;
+}
+
+html.theme-light .text-slate-100,
+html.theme-light .text-slate-200 {
+  color: #1e293b !important;
+}
+
+html.theme-light .text-slate-300,
+html.theme-light .text-slate-400 {
+  color: #475569 !important;
+}
+
+html.theme-light .bg-accentBlue.text-white,
+html.theme-light .bg-accentRose.text-white,
+html.theme-light .bg-accentEmerald.text-white {
+  color: #ffffff !important;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
 }

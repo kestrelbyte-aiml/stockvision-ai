@@ -13,6 +13,9 @@ import truststore
 from app.db.models import ExchangeCode
 from app.schemas.markets import (
     CandleBar,
+    EarningsEventItem,
+    FinancialPeriodRow,
+    FundamentalProfile,
     HistoricalMarketResponse,
     MarketQuoteResponse,
 )
@@ -22,14 +25,25 @@ from app.services.market_data.catalog import (
 )
 from app.services.market_data.indicators import compute_indicators
 
-ALLOWED_INTERVALS = {"1m", "5m", "15m", "1h", "1d", "1wk"}
-ALLOWED_PERIODS = {"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y"}
+ALLOWED_INTERVALS = {"1m", "5m", "15m", "1h", "1d", "1wk", "1mo"}
+ALLOWED_PERIODS = {"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "max"}
 
 YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+YAHOO_SUMMARY_URL = "https://query1.finance.yahoo.com/v10/finance/quoteSummary/{symbol}"
 YAHOO_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) STOCKVISION-AI/1.0",
-    "Accept": "application/json",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "application/json,text/plain,*/*",
 }
+
+
+def _raw_val(node: Any) -> Optional[float]:
+    """Extract numeric `raw` field from Yahoo quoteSummary wrapper dicts."""
+    if isinstance(node, dict):
+        val = node.get("raw")
+        return float(val) if isinstance(val, (int, float)) else None
+    if isinstance(node, (int, float)):
+        return float(node)
+    return None
 
 
 class MarketDataUnavailableError(Exception):
@@ -37,7 +51,7 @@ class MarketDataUnavailableError(Exception):
 
 
 class YahooFinanceProvider:
-    """Async market data adapter using Yahoo Finance chart API + OS truststore TLS."""
+    """Async market data adapter using Yahoo Finance API + OS truststore TLS."""
 
     source_name = "YahooFinance"
     feed_type = "DELAYED_OR_EOD"
@@ -46,11 +60,14 @@ class YahooFinanceProvider:
     def __init__(self, quote_ttl_seconds: int = 3, history_ttl_seconds: int = 20) -> None:
         self._quote_ttl = quote_ttl_seconds
         self._history_ttl = history_ttl_seconds
+        self._fundamentals_ttl = 600
         self._quote_cache: Dict[str, Tuple[float, MarketQuoteResponse]] = {}
-        self._history_cache: Dict[
-            str, Tuple[float, pd.DataFrame, str, datetime]
+        self._history_cache: Dict[str, Tuple[float, pd.DataFrame, str, datetime]] = {}
+        self._fundamentals_cache: Dict[
+            str, Tuple[float, FundamentalProfile, List[FinancialPeriodRow], Optional[EarningsEventItem]]
         ] = {}
         self._fx_cache: Dict[str, Tuple[float, float]] = {}
+        self._crumb_cache: Optional[Tuple[float, str, Dict[str, str]]] = None
         self._ssl_context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
     async def _fetch_chart_payload(
@@ -88,6 +105,35 @@ class YahooFinanceProvider:
                 f"No verified data returned by {self.source_name} for {provider_symbol}."
             )
         return results[0]
+
+    async def _get_yahoo_crumb(self) -> Optional[Tuple[str, Dict[str, str]]]:
+        """Acquire a short-lived Yahoo Finance cookie + crumb for quoteSummary requests."""
+        now_mono = time.monotonic()
+        if self._crumb_cache and (now_mono - self._crumb_cache[0]) < 1800:
+            return self._crumb_cache[1], self._crumb_cache[2]
+
+        try:
+            async with httpx.AsyncClient(
+                verify=self._ssl_context,
+                headers=YAHOO_HEADERS,
+                timeout=10.0,
+                follow_redirects=True,
+            ) as client:
+                cookie_resp = await client.get("https://fc.yahoo.com")
+                cookies = dict(cookie_resp.cookies)
+                if not cookies:
+                    home_resp = await client.get("https://finance.yahoo.com/quote/AAPL")
+                    cookies = dict(home_resp.cookies)
+                crumb_resp = await client.get(
+                    "https://query1.finance.yahoo.com/v1/test/getcrumb",
+                )
+                if crumb_resp.status_code == 200 and crumb_resp.text and "<" not in crumb_resp.text:
+                    crumb = crumb_resp.text.strip()
+                    self._crumb_cache = (now_mono, crumb, cookies)
+                    return crumb, cookies
+        except Exception:
+            return None
+        return None
 
     @staticmethod
     def _chart_result_to_dataframe(result: dict[str, Any]) -> pd.DataFrame:
@@ -170,6 +216,16 @@ class YahooFinanceProvider:
             else (float(last_row["Low"]) if last_row is not None else None)
         )
         day_open = float(last_row["Open"]) if last_row is not None else None
+        w52_high = (
+            round(float(chart_meta["fiftyTwoWeekHigh"]), 4)
+            if chart_meta.get("fiftyTwoWeekHigh") is not None
+            else None
+        )
+        w52_low = (
+            round(float(chart_meta["fiftyTwoWeekLow"]), 4)
+            if chart_meta.get("fiftyTwoWeekLow") is not None
+            else None
+        )
         raw_vol = chart_meta.get("regularMarketVolume")
         volume = (
             int(raw_vol)
@@ -200,6 +256,8 @@ class YahooFinanceProvider:
             provider_symbol=meta.provider_symbol,
             name=resolved_name,
             currency=meta.currency,
+            sector=meta.sector,
+            market_region=meta.market_region,
             last_price=round(last_price, 4),
             previous_close=round(prev_close, 4),
             change=change,
@@ -207,9 +265,11 @@ class YahooFinanceProvider:
             day_high=round(day_high, 4) if day_high is not None else None,
             day_low=round(day_low, 4) if day_low is not None else None,
             day_open=round(day_open, 4) if day_open is not None else None,
+            fifty_two_week_high=w52_high,
+            fifty_two_week_low=w52_low,
             volume=volume,
             as_of_utc=as_of,
-            market_status=get_market_status(exchange),
+            market_status=get_market_status(exchange, symbol=meta.symbol),
             source=self.source_name,
             feed_type=feed_type,
             is_delayed=is_delayed,
@@ -217,17 +277,175 @@ class YahooFinanceProvider:
         self._quote_cache[cache_key] = (now_mono, quote)
         return quote
 
+    async def get_fundamentals_and_financials(
+        self, symbol: str, exchange: ExchangeCode
+    ) -> Tuple[FundamentalProfile, List[FinancialPeriodRow], Optional[EarningsEventItem]]:
+        """Fetch real company fundamentals & income/balance history when upstream allows."""
+        meta = lookup_instrument_meta(symbol, exchange)
+        if exchange in (ExchangeCode.FOREX, ExchangeCode.INDEX, ExchangeCode.CRYPTO):
+            return (
+                FundamentalProfile(
+                    available=False,
+                    source=self.source_name,
+                    unavailable_reason=f"Corporate fundamentals do not apply to {exchange.value} instruments.",
+                ),
+                [],
+                None,
+            )
+
+        cache_key = meta.provider_symbol
+        now_mono = time.monotonic()
+        cached = self._fundamentals_cache.get(cache_key)
+        if cached and (now_mono - cached[0]) < self._fundamentals_ttl:
+            return cached[1], cached[2], cached[3]
+
+        crumb_data = await self._get_yahoo_crumb()
+        modules = ",".join(
+            [
+                "assetProfile",
+                "summaryDetail",
+                "defaultKeyStatistics",
+                "financialData",
+                "calendarEvents",
+                "incomeStatementHistory",
+                "balanceSheetHistory",
+            ]
+        )
+        params: Dict[str, str] = {"modules": modules}
+        cookies: Dict[str, str] = {}
+        if crumb_data:
+            params["crumb"] = crumb_data[0]
+            cookies = crumb_data[1]
+
+        try:
+            async with httpx.AsyncClient(
+                verify=self._ssl_context,
+                headers=YAHOO_HEADERS,
+                cookies=cookies,
+                timeout=10.0,
+            ) as client:
+                resp = await client.get(
+                    YAHOO_SUMMARY_URL.format(symbol=meta.provider_symbol),
+                    params=params,
+                )
+            if resp.status_code != 200:
+                profile = FundamentalProfile(
+                    available=False,
+                    source=self.source_name,
+                    unavailable_reason=f"Upstream fundamentals feed returned HTTP {resp.status_code} for {meta.provider_symbol}.",
+                )
+                return profile, [], None
+
+            payload = resp.json()
+            results = (payload.get("quoteSummary") or {}).get("result") or []
+            if not results:
+                profile = FundamentalProfile(
+                    available=False,
+                    source=self.source_name,
+                    unavailable_reason=f"No fundamental profile returned for {meta.provider_symbol}.",
+                )
+                return profile, [], None
+
+            res = results[0]
+            ap = res.get("assetProfile") or {}
+            sd = res.get("summaryDetail") or {}
+            ks = res.get("defaultKeyStatistics") or {}
+            fd = res.get("financialData") or {}
+            cal = (res.get("calendarEvents") or {}).get("earnings") or {}
+
+            profile = FundamentalProfile(
+                available=True,
+                source=f"{self.source_name} quoteSummary",
+                long_business_summary=ap.get("longBusinessSummary"),
+                sector=ap.get("sector") or meta.sector,
+                industry=ap.get("industry"),
+                website=ap.get("website"),
+                country=ap.get("country"),
+                employees=int(ap["fullTimeEmployees"]) if ap.get("fullTimeEmployees") else None,
+                market_cap=_raw_val(sd.get("marketCap")),
+                trailing_pe=_raw_val(sd.get("trailingPE")),
+                forward_pe=_raw_val(sd.get("forwardPE")) or _raw_val(ks.get("forwardPE")),
+                price_to_book=_raw_val(ks.get("priceToBook")),
+                dividend_yield=_raw_val(sd.get("dividendYield")),
+                beta=_raw_val(sd.get("beta")) or _raw_val(ks.get("beta")),
+                roe=_raw_val(fd.get("returnOnEquity")),
+                profit_margin=_raw_val(fd.get("profitMargins")),
+                operating_margin=_raw_val(fd.get("operatingMargins")),
+                revenue_growth=_raw_val(fd.get("revenueGrowth")),
+                earnings_growth=_raw_val(fd.get("earningsGrowth")),
+                debt_to_equity=_raw_val(fd.get("debtToEquity")),
+                current_ratio=_raw_val(fd.get("currentRatio")),
+                free_cash_flow=_raw_val(fd.get("freeCashflow")),
+                target_mean_price=_raw_val(fd.get("targetMeanPrice")),
+                recommendation_key=fd.get("recommendationKey"),
+            )
+
+            income_rows = (res.get("incomeStatementHistory") or {}).get("incomeStatementHistory") or []
+            bs_rows = (res.get("balanceSheetHistory") or {}).get("balanceSheetStatements") or []
+            bs_by_date: Dict[str, dict] = {}
+            for row in bs_rows:
+                dt_str = (row.get("endDate") or {}).get("fmt")
+                if dt_str:
+                    bs_by_date[dt_str] = row
+
+            financials: List[FinancialPeriodRow] = []
+            for row in income_rows:
+                dt_str = (row.get("endDate") or {}).get("fmt")
+                if not dt_str:
+                    continue
+                bs = bs_by_date.get(dt_str) or {}
+                financials.append(
+                    FinancialPeriodRow(
+                        period_end=dt_str,
+                        total_revenue=_raw_val(row.get("totalRevenue")),
+                        gross_profit=_raw_val(row.get("grossProfit")),
+                        operating_income=_raw_val(row.get("operatingIncome")),
+                        net_income=_raw_val(row.get("netIncome")),
+                        total_assets=_raw_val(bs.get("totalAssets")),
+                        total_debt=_raw_val(bs.get("longTermDebt")),
+                    )
+                )
+
+            earnings_item: Optional[EarningsEventItem] = None
+            edates = cal.get("earningsDate") or []
+            if edates and isinstance(edates[0], dict) and edates[0].get("fmt"):
+                earnings_item = EarningsEventItem(
+                    symbol=meta.symbol,
+                    exchange=meta.exchange,
+                    name=meta.name,
+                    earnings_date=edates[0]["fmt"],
+                    eps_estimate=_raw_val(cal.get("earningsAverage")),
+                    source=f"{self.source_name} calendarEvents",
+                )
+
+            self._fundamentals_cache[cache_key] = (
+                now_mono,
+                profile,
+                financials,
+                earnings_item,
+            )
+            return profile, financials, earnings_item
+        except Exception as exc:
+            profile = FundamentalProfile(
+                available=False,
+                source=self.source_name,
+                unavailable_reason=f"Fundamental data unavailable for {meta.provider_symbol}: {exc}",
+            )
+            return profile, [], None
+
     async def get_ticker_tape(self) -> List[MarketQuoteResponse]:
-        """Fetch live verified quotes for flagship India, US, and Forex instruments."""
+        """Fetch live verified quotes across Indian & US indices, equities, crypto, and forex."""
         targets = [
+            ("NIFTY50", ExchangeCode.INDEX),
+            ("SENSEX", ExchangeCode.INDEX),
+            ("SP500", ExchangeCode.INDEX),
+            ("BTCUSD", ExchangeCode.CRYPTO),
             ("RELIANCE", ExchangeCode.NSE),
             ("TCS", ExchangeCode.NSE),
-            ("HDFCBANK", ExchangeCode.NSE),
             ("AAPL", ExchangeCode.NASDAQ),
             ("NVDA", ExchangeCode.NASDAQ),
             ("USDINR", ExchangeCode.FOREX),
             ("EURUSD", ExchangeCode.FOREX),
-            ("GBPUSD", ExchangeCode.FOREX),
         ]
 
         async def _safe_fetch(sym: str, ex: ExchangeCode) -> Optional[MarketQuoteResponse]:
@@ -329,7 +547,7 @@ class YahooFinanceProvider:
             currency=meta.currency,
             interval=interval,
             period=period,
-            market_status=get_market_status(exchange),
+            market_status=get_market_status(exchange, symbol=meta.symbol),
             source=self.source_name,
             feed_type=self.feed_type,
             is_delayed=self.is_delayed,

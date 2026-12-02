@@ -3,7 +3,7 @@
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Callable, List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
@@ -142,7 +142,12 @@ def _build_model_result(
     backtest: List[BacktestPoint],
     importances: List[FeatureImportanceItem],
     last_close: float,
+    residual_std: float = 0.015,
+    train_start: Optional[str] = None,
+    test_end: Optional[str] = None,
 ) -> ModelForecastResult:
+    from scipy.stats import norm
+
     end_price = predictions[-1].predicted_price if predictions else last_close
     pct = round(((end_price - last_close) / last_close) * 100.0, 2) if last_close else 0.0
     if pct >= 1.0:
@@ -152,15 +157,28 @@ def _build_model_result(
     else:
         bias = "NEUTRAL"
 
+    horizon = max(len(predictions), 1)
+    log_ret = float(np.log(max(end_price, 1e-6) / max(last_close, 1e-6)))
+    horizon_sigma = max(residual_std * float(np.sqrt(horizon)), 1e-4)
+    bullish_prob = round(float(norm.cdf(log_ret / horizon_sigma) * 100.0), 1)
+    bearish_prob = round(100.0 - bullish_prob, 1)
+    ann_vol = round(float(residual_std * np.sqrt(252) * 100.0), 2)
+
     return ModelForecastResult(
         run_id=str(uuid.uuid4()),
         model_type=model_type,
+        model_version="v2.1-chronological",
         metrics=metrics,
         predictions=predictions,
         backtest_series=backtest,
         feature_importances=importances,
         projected_end_price=round(end_price, 4),
         projected_change_pct=pct,
+        bullish_probability=bullish_prob,
+        bearish_probability=bearish_prob,
+        volatility_estimate=ann_vol,
+        training_period_start=train_start,
+        testing_period_end=test_end,
         signal_bias=bias,
     )
 
@@ -226,6 +244,8 @@ def train_and_forecast_random_forest(
     )
     importances = _extract_importances(model.feature_importances_, cols)
     last_close = float(raw_df["Close"].iloc[-1])
+    t_start = datetime.fromtimestamp(int(times[0]), tz=timezone.utc).strftime("%Y-%m-%d")
+    t_end = datetime.fromtimestamp(int(times[-1]), tz=timezone.utc).strftime("%Y-%m-%d")
 
     return _build_model_result(
         ForecastModelType.RANDOM_FOREST,
@@ -234,6 +254,9 @@ def train_and_forecast_random_forest(
         backtest,
         importances,
         last_close,
+        residual_std=res_std,
+        train_start=t_start,
+        test_end=t_end,
     )
 
 
@@ -291,6 +314,8 @@ def train_and_forecast_xgboost(
     )
     importances = _extract_importances(model.feature_importances_, cols)
     last_close = float(raw_df["Close"].iloc[-1])
+    t_start = datetime.fromtimestamp(int(times[0]), tz=timezone.utc).strftime("%Y-%m-%d")
+    t_end = datetime.fromtimestamp(int(times[-1]), tz=timezone.utc).strftime("%Y-%m-%d")
 
     return _build_model_result(
         ForecastModelType.XGBOOST,
@@ -299,6 +324,9 @@ def train_and_forecast_xgboost(
         backtest,
         importances,
         last_close,
+        residual_std=res_std,
+        train_start=t_start,
+        test_end=t_end,
     )
 
 
@@ -429,6 +457,8 @@ def train_and_forecast_lstm(
         cur_price = next_price
 
     last_close = float(raw_df["Close"].iloc[-1])
+    t_start = datetime.fromtimestamp(int(times_seq[0]), tz=timezone.utc).strftime("%Y-%m-%d")
+    t_end = datetime.fromtimestamp(int(times_seq[-1]), tz=timezone.utc).strftime("%Y-%m-%d")
     return _build_model_result(
         ForecastModelType.LSTM,
         metrics,
@@ -436,4 +466,94 @@ def train_and_forecast_lstm(
         backtest,
         [],
         last_close,
+        residual_std=res_std,
+        train_start=t_start,
+        test_end=t_end,
+    )
+
+
+def train_and_forecast_arima(
+    raw_df: pd.DataFrame, horizon_days: int
+) -> ModelForecastResult:
+    """Fit chronological ARIMA(p,0,q) on daily log returns and generate H-step forecast."""
+    import warnings
+    from statsmodels.tsa.arima.model import ARIMA
+
+    df = raw_df.sort_values("time").reset_index(drop=True)
+    closes = df["Close"].astype(float).to_numpy()
+    times = df["time"].astype(int).to_numpy()
+
+    log_rets = np.diff(np.log(np.maximum(closes, 1e-6)))
+    ret_prev_closes = closes[:-1]
+    ret_actual_next = closes[1:]
+    ret_times = times[:-1]
+
+    split_idx = int(len(log_rets) * 0.8)
+    train_ret = log_rets[:split_idx]
+    test_ret = log_rets[split_idx:]
+    closes_test = ret_prev_closes[split_idx:]
+    actual_next_test = ret_actual_next[split_idx:]
+    times_test = ret_times[split_idx:]
+
+    chosen_order = (2, 0, 1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            fit_train = ARIMA(train_ret, order=chosen_order).fit()
+        except Exception:
+            chosen_order = (1, 0, 0)
+            fit_train = ARIMA(train_ret, order=chosen_order).fit()
+
+        # Chronological 1-step-ahead out-of-sample predictions without refitting on future
+        applied = fit_train.apply(log_rets)
+        pred_test_ret = np.asarray(applied.fittedvalues[split_idx:], dtype=float)
+        fit_full = ARIMA(log_rets, order=chosen_order).fit()
+        future_rets = np.asarray(fit_full.forecast(steps=horizon_days), dtype=float)
+
+    metrics, backtest, res_std = _compute_metrics(
+        closes_test,
+        actual_next_test,
+        pred_test_ret,
+        test_ret,
+        times_test,
+        train_samples=len(train_ret),
+    )
+
+    last_ts = int(times[-1])
+    future_ts = _future_weekday_timestamps(last_ts, horizon_days)
+    cur_price = float(closes[-1])
+    points: List[ForecastPoint] = []
+    for step_idx, (ts, r_hat) in enumerate(zip(future_ts, future_rets), start=1):
+        clipped = float(np.clip(r_hat, -0.08, 0.08))
+        next_price = cur_price * float(np.exp(clipped))
+        band_mult = 1.96 * res_std * np.sqrt(step_idx)
+        lower = next_price * float(np.exp(-band_mult))
+        upper = next_price * float(np.exp(band_mult))
+        points.append(
+            ForecastPoint(
+                step=step_idx,
+                time=ts,
+                date_str=datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d"),
+                predicted_price=round(next_price, 4),
+                lower_bound=round(lower, 4),
+                upper_bound=round(upper, 4),
+            )
+        )
+        cur_price = next_price
+
+    t_start = datetime.fromtimestamp(int(ret_times[0]), tz=timezone.utc).strftime("%Y-%m-%d")
+    t_end = datetime.fromtimestamp(int(ret_times[-1]), tz=timezone.utc).strftime("%Y-%m-%d")
+    return _build_model_result(
+        ForecastModelType.ARIMA,
+        metrics,
+        points,
+        backtest,
+        [
+            FeatureImportanceItem(feature=f"AR({chosen_order[0]}) Lag Returns", importance=0.65),
+            FeatureImportanceItem(feature=f"MA({chosen_order[2]}) Shock Memory", importance=0.35),
+        ],
+        float(closes[-1]),
+        residual_std=res_std,
+        train_start=t_start,
+        test_end=t_end,
     )

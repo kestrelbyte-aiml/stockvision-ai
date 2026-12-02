@@ -23,14 +23,23 @@ def _latest_valid(points: list) -> Optional[float]:
 async def run_stock_screener(
     region: Optional[str] = None,
     exchange: Optional[ExchangeCode] = None,
+    sector: Optional[str] = None,
+    search: Optional[str] = None,
     min_rsi: Optional[float] = None,
     max_rsi: Optional[float] = None,
     trend: Optional[str] = None,
     min_change_pct: Optional[float] = None,
     max_change_pct: Optional[float] = None,
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    min_volume: Optional[int] = None,
+    sort_by: str = "abs_change",
+    sort_dir: str = "desc",
 ) -> ScreenerResponse:
-    """Screen Indian and International stocks using verified technical indicators."""
+    """Screen Indian, International, Index, Crypto, and Forex instruments using verified technical indicators."""
     candidates = []
+    q_search = search.strip().upper() if search else ""
+    q_sector = sector.strip().upper() if sector and sector.upper() != "ALL" else ""
     for item in CURATED_INSTRUMENTS:
         ex: ExchangeCode = item["exchange"]
         if exchange is not None and ex != exchange:
@@ -38,8 +47,12 @@ async def run_stock_screener(
         # Avoid scanning duplicate BSE shadows when scanning ALL unless BSE is explicitly chosen
         if exchange is None and ex == ExchangeCode.BSE:
             continue
-        reg = infer_region(ex)
+        reg = infer_region(ex, item["symbol"])
         if region and region.upper() != "ALL" and reg != region.upper():
+            continue
+        if q_sector and q_sector not in (item.get("sector") or "").upper():
+            continue
+        if q_search and q_search not in item["symbol"] and q_search not in item["name"].upper():
             continue
         candidates.append(item)
 
@@ -103,7 +116,7 @@ async def run_stock_screener(
             name=item["name"],
             sector=item.get("sector"),
             currency=item["currency"],
-            market_region=infer_region(ex),
+            market_region=infer_region(ex, symbol),
             last_price=last_bar.close,
             change_percent=change_pct,
             volume=int(last_bar.volume),
@@ -133,6 +146,12 @@ async def run_stock_screener(
             continue
         if max_change_pct is not None and row.change_percent > max_change_pct:
             continue
+        if min_price is not None and row.last_price < min_price:
+            continue
+        if max_price is not None and row.last_price > max_price:
+            continue
+        if min_volume is not None and (row.volume or 0) < min_volume:
+            continue
         if normalized_trend == "ABOVE_SMA20" and (
             row.sma20 is None or row.last_price <= row.sma20
         ):
@@ -151,7 +170,17 @@ async def run_stock_screener(
             continue
         filtered.append(row)
 
-    filtered.sort(key=lambda x: abs(x.change_percent), reverse=True)
+    reverse = sort_dir.lower() != "asc"
+    key_map = {
+        "price": lambda x: x.last_price,
+        "change_percent": lambda x: x.change_percent,
+        "volume": lambda x: x.volume or 0,
+        "rsi14": lambda x: x.rsi14 if x.rsi14 is not None else -1.0,
+        "symbol": lambda x: x.symbol,
+        "abs_change": lambda x: abs(x.change_percent),
+    }
+    sort_fn = key_map.get(sort_by.lower(), key_map["abs_change"])
+    filtered.sort(key=sort_fn, reverse=reverse)
 
     return ScreenerResponse(
         total_scanned=len(candidates),
