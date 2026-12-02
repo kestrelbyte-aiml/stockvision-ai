@@ -565,7 +565,7 @@ export function MarketsPage() {
             </div>
             <div className="rounded-lg bg-canvas border border-borderSubtle px-3 py-2">
               <div className="text-[10px] text-slate-400">52W H / L</div>
-              <div className="text-slate-100 tabular-nums whitespace-nowrap">
+              <div className="text-slate-100 tabular-nums">
                 {displayQuote.fifty_two_week_high ?? "—"} /{" "}
                 {displayQuote.fifty_two_week_low ?? "—"}
               </div>

@@ -35,7 +35,7 @@ from app.services.market_data.provider import MarketDataUnavailableError, market
 from app.services.news.news_service import fetch_market_news_sentiment
 
 _DASHBOARD_CACHE: Optional[Tuple[float, AdvancedDashboardResponse]] = None
-_DASHBOARD_TTL_SECONDS = 60
+_DASHBOARD_TTL_SECONDS = 90
 _NSE_CACHE: Optional[Tuple[float, Tuple[InstitutionalFeedBlock, InstitutionalFeedBlock]]] = None
 _SSL_CTX = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
@@ -138,7 +138,7 @@ async def get_advanced_dashboard(force_refresh: bool = False) -> AdvancedDashboa
         if item["exchange"] in (ExchangeCode.NSE, ExchangeCode.NASDAQ, ExchangeCode.NYSE)
     ]
 
-    sem = asyncio.Semaphore(18)
+    sem = asyncio.Semaphore(24)
 
     async def _safe_quote(sym: str, ex: ExchangeCode) -> Optional[MarketQuoteResponse]:
         async with sem:
@@ -152,27 +152,52 @@ async def get_advanced_dashboard(force_refresh: bool = False) -> AdvancedDashboa
     ) -> Optional[Tuple[dict, MarketQuoteResponse, float, Optional[float], Optional[float]]]:
         async with sem:
             try:
-                q, hist = await asyncio.gather(
-                    market_data_provider.get_quote(item["symbol"], item["exchange"]),
-                    market_data_provider.get_historical_candles(
-                        item["symbol"], item["exchange"], interval="1d", period="1mo", indicators=set()
-                    ),
+                hist = await market_data_provider.get_historical_candles(
+                    item["symbol"], item["exchange"], interval="1d", period="1mo", indicators=set()
                 )
                 bars = hist.candles
+                if not bars:
+                    return None
+                last_b = bars[-1]
+                prev_b = bars[-2] if len(bars) >= 2 else bars[-1]
+                chg = round(last_b.close - prev_b.close, 4)
+                chg_pct = round((chg / prev_b.close) * 100.0, 2) if prev_b.close else 0.0
+                q = MarketQuoteResponse(
+                    symbol=hist.symbol,
+                    exchange=hist.exchange,
+                    provider_symbol=hist.provider_symbol,
+                    name=hist.name,
+                    currency=hist.currency,
+                    sector=item.get("sector"),
+                    market_region=hist.exchange.value,
+                    last_price=last_b.close,
+                    previous_close=prev_b.close,
+                    change=chg,
+                    change_percent=chg_pct,
+                    day_high=last_b.high,
+                    day_low=last_b.low,
+                    day_open=last_b.open,
+                    volume=int(last_b.volume),
+                    as_of_utc=hist.as_of_utc,
+                    market_status=hist.market_status,
+                    source=hist.source,
+                    feed_type=hist.feed_type,
+                    is_delayed=hist.is_delayed,
+                )
                 avg_vol_20 = (
                     float(np.mean([b.volume for b in bars[-21:-1]]))
                     if len(bars) >= 5
-                    else (float(np.mean([b.volume for b in bars])) if bars else 0.0)
+                    else float(np.mean([b.volume for b in bars]))
                 )
-                cur_vol = float(q.volume or (bars[-1].volume if bars else 0.0))
+                cur_vol = float(last_b.volume or 0.0)
                 vol_ratio = round(cur_vol / avg_vol_20, 2) if avg_vol_20 > 0 else 1.0
                 ret_5d = (
-                    round(((bars[-1].close / bars[-6].close) - 1.0) * 100.0, 2)
+                    round(((last_b.close / bars[-6].close) - 1.0) * 100.0, 2)
                     if len(bars) >= 6 and bars[-6].close > 0
                     else None
                 )
                 ret_20d = (
-                    round(((bars[-1].close / bars[0].close) - 1.0) * 100.0, 2)
+                    round(((last_b.close / bars[0].close) - 1.0) * 100.0, 2)
                     if len(bars) >= 15 and bars[0].close > 0
                     else None
                 )

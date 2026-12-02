@@ -331,16 +331,18 @@ def train_and_forecast_xgboost(
 
 
 def _can_run_tensorflow() -> bool:
-    """Return True only when sufficient memory headroom exists for TensorFlow (~950 MB free)."""
-    if os.environ.get("APP_ENV", "").lower() == "production":
+    """Check container memory budget; skip TensorFlow on 512MB hosts unless opted in."""
+    if os.environ.get("ENABLE_TENSORFLOW", "").lower() == "true":
+        return True
+    for cg_path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
         try:
-            with open("/proc/meminfo", "r", encoding="utf-8") as fh:
-                for line in fh:
-                    if line.startswith("MemAvailable:"):
-                        kb = int(line.split()[1])
-                        return kb >= 950_000
+            with open(cg_path, "r", encoding="utf-8") as fh:
+                raw = fh.read().strip()
+                if raw.isdigit() and int(raw) < 1_500_000_000:
+                    return False
         except Exception:
-            return False
+            pass
+    if os.environ.get("APP_ENV", "").lower() == "production":
         return False
     return True
 

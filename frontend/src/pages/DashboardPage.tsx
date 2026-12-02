@@ -428,10 +428,42 @@ export function DashboardPage() {
                       </p>
                     </div>
                   </div>
+                ) : block.items.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    No active items returned right now.
+                  </p>
                 ) : (
-                  <pre className="text-[11px] font-mono text-slate-300 bg-canvas p-2.5 rounded-lg overflow-x-auto max-h-48">
-                    {JSON.stringify(block.items.slice(0, 4), null, 2)}
-                  </pre>
+                  <div className="overflow-x-auto max-h-56">
+                    <table className="w-full text-[11px] font-mono">
+                      <thead>
+                        <tr className="text-left text-slate-400 border-b border-borderSubtle">
+                          {Object.keys(block.items[0])
+                            .slice(0, 4)
+                            .map((col) => (
+                              <th key={col} className="py-1.5 pr-2 capitalize">
+                                {col}
+                              </th>
+                            ))}
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-borderSubtle/40">
+                        {block.items.slice(0, 6).map((row, idx) => (
+                          <tr key={idx}>
+                            {Object.keys(block.items[0])
+                              .slice(0, 4)
+                              .map((col) => (
+                                <td
+                                  key={col}
+                                  className="py-1.5 pr-2 text-slate-200 truncate max-w-[120px]"
+                                >
+                                  {String(row[col] ?? "—")}
+                                </td>
+                              ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </div>
             ))}

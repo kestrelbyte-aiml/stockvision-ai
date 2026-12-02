@@ -14,7 +14,7 @@ from app.services.market_data.catalog import (
 from app.services.market_data.provider import market_data_provider
 
 _SCREENER_CACHE: Dict[str, Tuple[float, ScreenerResponse]] = {}
-_SCREENER_TTL_SECONDS = 30.0
+_SCREENER_TTL_SECONDS = 90.0
 
 
 def _latest_valid(points: list) -> Optional[float]:
@@ -66,7 +66,7 @@ async def run_stock_screener(
             continue
         candidates.append(item)
 
-    semaphore = asyncio.Semaphore(16)
+    semaphore = asyncio.Semaphore(24)
     unavailable_count = 0
 
     async def scan_one(item: dict) -> Optional[ScreenerItemResponse]:
